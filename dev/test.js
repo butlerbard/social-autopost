@@ -27,8 +27,9 @@ const server = http.createServer((q, r) => {
 	const b = [];
 	q.on('data', (c) => b.push(c));
 	q.on('end', () => {
-		const body = Buffer.concat(b),
-			u = q.url.split('?')[0].replace('/v26.0/', ''),
+		const body = Buffer.concat(b);
+		if (q.url.startsWith('/api/v10/')) return discordHandle(q, body, r);
+		const u = q.url.split('?')[0].replace('/v26.0/', ''),
 			key = `${q.method} ${u}`;
 		calls.push({
 			key,
@@ -234,6 +235,127 @@ const note = (limit, type = '宣傳') => ({ 'note.txt': `# 說明\n類型（宣�
 const FEED = 'POST PG/feed',
 	PUB = 'POST IG/media_publish',
 	MON = '2026-12-21T12:30:00';
+// ---------- 模擬的 Discord 伺服器 ----------
+const BOT = '900000000000000001',
+	USER = '900000000000000002',
+	OTHER = '900000000000000003',
+	CH = '900000000000000010';
+const DENV = { DISCORD_BOT_TOKEN: 'DT', DISCORD_CHANNEL_ID: CH, DISCORD_USER_ID: USER };
+const strip = (t) => t.replace(/\uFE0F/g, '');
+const idCmp = (a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
+let dc;
+function resetDiscord() {
+	dc = { msgs: new Map(), seq: 0, calls: [], rule: null };
+}
+function newMsg(author, fields = {}) {
+	const id = String(1000000000000000000n + BigInt(++dc.seq) * 1000n);
+	const m = { id, channel_id: CH, author: { id: author, username: author, bot: author === BOT }, content: '', type: 0, embeds: [], attachments: [], files: [], reactions: new Map(), ...fields };
+	dc.msgs.set(id, m);
+	return m;
+}
+// Discord 的 ⏭️ 名稱帶有 FE0F
+function react(m, emoji, user = USER) {
+	const key = strip(emoji);
+	if (!m.reactions.has(key)) m.reactions.set(key, { name: key === '⏭' ? '⏭️' : emoji, users: new Set() });
+	m.reactions.get(key).users.add(user);
+}
+const unreact = (m, emoji, user = USER) => m.reactions.get(strip(emoji)).users.delete(user);
+const say = (content, ref, user = USER) =>
+	newMsg(user, ref ? { content, type: 19, message_reference: { message_id: ref.id } } : { content });
+const view = (m) => {
+	const { reactions, files, ...rest } = m;
+	return {
+		...rest,
+		reactions: [...reactions.values()]
+			.filter((x) => x.users.size)
+			.map((x) => ({ emoji: { id: null, name: x.name }, count: x.users.size, count_details: { normal: x.users.size, burst: 0 }, me: x.users.has(BOT) })),
+	};
+};
+function parsePost(q, body) {
+	const type = q.headers['content-type'] || '';
+	if (type.startsWith('application/json')) return { payload: JSON.parse(body.toString('utf8')), files: [] };
+	const boundary = Buffer.from('--' + type.split('boundary=')[1]);
+	const parts = [];
+	for (let at = body.indexOf(boundary); at >= 0; ) {
+		const next = body.indexOf(boundary, at + boundary.length);
+		if (next < 0) break;
+		parts.push(body.subarray(at + boundary.length + 2, next - 2));
+		at = next;
+	}
+	let payload = {};
+	const files = [];
+	for (const part of parts) {
+		const split = part.indexOf('\r\n\r\n');
+		const head = part.subarray(0, split).toString('utf8');
+		const content = part.subarray(split + 4);
+		if (head.includes('name="payload_json"')) payload = JSON.parse(content.toString('utf8'));
+		else files.push({ head, content });
+	}
+	return { payload, files };
+}
+function discordHandle(q, body, r) {
+	const [p, qs] = q.url.slice('/api/v10/'.length).split('?');
+	const params = new URLSearchParams(qs || '');
+	const key = `${q.method} ${p}`;
+	dc.calls.push({ key, method: q.method, auth: q.headers.authorization, ua: q.headers['user-agent'], multipart: /multipart/.test(q.headers['content-type']) });
+	const send = (code, data) => {
+		r.statusCode = code;
+		r.setHeader('content-type', 'application/json');
+		r.end(data === undefined ? '' : JSON.stringify(data));
+	};
+	let o = dc.rule && dc.rule(key, q.method, p, dc.calls[dc.calls.length - 1]);
+	if (o === 'drop') return q.socket.destroy();
+	if (o && o !== 'dropAfter') return send(o[0], o[1]);
+	const reply = o === 'dropAfter' ? () => q.socket.destroy() : send;
+	if (q.headers.authorization !== 'Bot DT') return send(401, { message: '401: Unauthorized', code: 0 });
+	if (p === 'users/@me') return reply(200, { id: BOT, username: '審核小幫手', bot: true });
+	const seg = p.split('/');
+	if (seg[0] !== 'channels' || seg[1] !== CH) return send(404, { message: 'Unknown Channel', code: 10003 });
+	if (seg.length === 2) return reply(200, { id: CH, name: '審核', guild_id: '1' });
+	if (seg.length === 3 && q.method === 'GET') {
+		const limit = Number(params.get('limit') || 50);
+		let list = [...dc.msgs.values()].sort((a, b) => idCmp(a.id, b.id));
+		list = params.get('after') ? list.filter((m) => idCmp(m.id, params.get('after')) > 0).slice(0, limit) : list.slice(-limit);
+		return reply(200, list.reverse().map(view));
+	}
+	if (seg.length === 3 && q.method === 'POST') {
+		const { payload, files } = parsePost(q, body);
+		if ((payload.content || '').length > 2000) return send(400, { message: 'Invalid Form Body', code: 50035 });
+		const ref = payload.message_reference;
+		const m = newMsg(BOT, {
+			content: payload.content || '',
+			embeds: payload.embeds || [],
+			attachments: (payload.attachments || []).map((a) => ({ id: String(a.id), filename: a.filename })),
+			files: files.map((f) => f.content),
+			mentionUsers: (payload.allowed_mentions || {}).users || [],
+			...(ref ? { type: 19, message_reference: ref } : {}),
+		});
+		return reply(200, view(m));
+	}
+	const m = dc.msgs.get(seg[3]);
+	if (!m) return send(404, { message: 'Unknown Message', code: 10008 });
+	if (seg.length === 4) return reply(200, view(m));
+	const emoji = decodeURIComponent(seg[5]);
+	if (seg.length === 7 && q.method === 'PUT') {
+		react(m, emoji, BOT);
+		r.statusCode = 204;
+		return o === 'dropAfter' ? q.socket.destroy() : r.end();
+	}
+	const x = m.reactions.get(strip(emoji));
+	return reply(200, [...(x ? x.users : [])].map((id) => ({ id, username: id })));
+}
+const dsync = (time, env = {}, extra = {}) => exec(time, { ...DENV, ...env }, '讀取 Discord 回應', extra);
+const dexec = (time, env = {}, extra = {}) => exec(time, { ...DENV, ...env }, '', extra);
+const reviews = () => [...dc.msgs.values()].filter((m) => m.author.id === BOT && m.content.includes('送審：'));
+const review = (name) => reviews().filter((m) => m.content.includes(`送審：${name}**`)).pop();
+const botTexts = () => [...dc.msgs.values()].filter((m) => m.author.id === BOT && !m.content.includes('送審：')).map((m) => m.content);
+const said = (re) => botTexts().filter((t) => re.test(t)).length;
+const seeds = (m) => m.files.map((f) => f[f.length - 3]);
+// 送審並在 Discord 貼出送審訊息
+async function submitted(time = '2026-12-21T09:30:00') {
+	await dexec(time);
+	await dsync(time.replace(':30:', ':32:'));
+}
 const tests = {
 	// ---------- 審核關卡 ----------
 	async '沒有通過審核一律不發布'() {
@@ -1056,6 +1178,783 @@ const tests = {
 		assert.equal(path.length, 6);
 		assert.equal(WF.connections['有照片要轉檔？'].main[1][0].node, '完成送審');
 	},
+	// ---------- Discord 審核和通知 ----------
+	async '送審訊息：預定日期、預覽圖、文案、原始重點、提醒和圖示，只貼一次'() {
+		put('A', { photos: 2, files: { 'note.txt': '# 說明\n類型：成果\n重點：社區導覽\n' } });
+		await submitted();
+		const m = review('A');
+		assert.match(m.content, /12\/21（一）12:30/);
+		assert.match(m.content, /通過表示照片已取得公開同意/);
+		assert.deepEqual(seeds(m), [1, 2]);
+		assert.deepEqual(m.attachments.map((a) => a.filename), ['01.jpg', '02.jpg']);
+		assert.equal(m.embeds[0].description, '測試文案 😀\n#標籤');
+		assert.match(m.embeds[1].description, /重點：社區導覽/);
+		assert(!m.embeds[1].description.includes('說明'));
+		const mine = [...m.reactions.values()].filter((x) => x.users.has(BOT)).map((x) => strip(x.name)).sort();
+		assert.deepEqual(mine, ['⏭', '✅', '❌', '🔄'].sort());
+		await dsync('2026-12-21T09:37:00');
+		await dexec('2026-12-21T10:30:00');
+		assert.equal(reviews().length, 1);
+		assert.equal(calls.length, 0);
+		assert(dc.calls.every((c) => c.auth === 'Bot DT' && /^DiscordBot \(/.test(c.ua)));
+	},
+	async '按 ✅ 通過後發布，回覆預定時間，發布成功通知附連結'() {
+		put('A');
+		await submitted();
+		react(review('A'), '✅');
+		await dsync('2026-12-21T09:37:00');
+		assert.equal(st('A').review.approved, 1);
+		assert.equal(said(/已通過，預計 12\/21（一）12:30 發布/), 1);
+		await dexec(MON);
+		assert(isDone('A'));
+		await dsync('2026-12-21T12:32:00');
+		const done = botTexts().find((t) => t.includes('已發布「A」'));
+		assert(done.startsWith(`<@${USER}>`) && done.includes('fblink') && done.includes('iglink'), done);
+		await dsync('2026-12-21T12:37:00');
+		assert.equal(said(/已發布「A」/), 1);
+	},
+	async 'Bot 自己和其他人的圖示都不算通過'() {
+		put('A');
+		await submitted();
+		react(review('A'), '✅', OTHER);
+		await dexec(MON);
+		assert.equal(calls.length, 0);
+		assert.equal(st('A').review.approved, null);
+	},
+	async '發布前取消 ✅ 就撤回通過，不發布'() {
+		put('A');
+		await submitted();
+		const m = review('A');
+		react(m, '✅');
+		await dsync('2026-12-21T09:37:00');
+		unreact(m, '✅');
+		await dexec(MON);
+		assert.equal(calls.length, 0);
+		assert.equal(st('A').review.approved, null);
+		await dsync('2026-12-21T12:32:00');
+		assert.equal(said(/已撤回通過/), 1);
+	},
+	async '開機後先讀 Discord：關機期間按的 ✅ 當次就能發布'() {
+		put('A');
+		await submitted();
+		react(review('A'), '✅');
+		await dexec(MON);
+		assert.equal(cnt(FEED), 1);
+	},
+	async '同時 ✅ 和 ❌ 停下詢問，只問一次；拿掉 ❌ 才通過'() {
+		put('A');
+		await submitted();
+		const m = review('A');
+		react(m, '✅');
+		react(m, '❌');
+		await dsync('2026-12-21T09:37:00');
+		await dsync('2026-12-21T09:42:00');
+		const o = await dexec(MON);
+		assert.equal(calls.length, 0);
+		assert.match(row(o, 'A').審核狀態, /圖示衝突/);
+		assert.equal(said(/只留一個/), 1);
+		unreact(m, '❌');
+		await dexec('2026-12-21T13:30:00');
+		assert.equal(cnt(FEED), 1);
+	},
+	async '⏭️ 這次不發：讓出這週、排到之後，取消 ⏭️ 再按 ✅ 才發'() {
+		put('A');
+		put('B');
+		await submitted();
+		const m = review('A');
+		react(m, '⏭️');
+		await dsync('2026-12-21T09:37:00');
+		assert.deepEqual([st('A').schedule.week, st('A').schedule.skip], ['', '2026-12-21']);
+		assert.equal(said(/這次不發/), 1);
+		await dexec('2026-12-21T10:30:00');
+		assert.equal(st('A').schedule.week, '2027-01-04');
+		assert.equal(st('B').schedule.week, '2026-12-28');
+		await dexec(MON);
+		assert.equal(calls.length, 0);
+		unreact(m, '⏭️');
+		react(m, '✅');
+		await dsync('2026-12-21T12:37:00');
+		assert.equal(st('A').schedule.skip, '2026-12-21');
+		await dexec('2027-01-04T12:30:00');
+		assert(isDone('A'));
+	},
+	async '❌ 放棄這版：不發布並說明怎麼換文案'() {
+		put('A');
+		await submitted();
+		react(review('A'), '❌');
+		await dsync('2026-12-21T09:37:00');
+		const o = await dexec(MON);
+		assert.equal(calls.length, 0);
+		assert.match(row(o, 'A').審核狀態, /已退回/);
+		assert.equal(said(/已放棄這版文案.*全文：/), 1);
+	},
+	async '回覆「全文：」換文案：不改 text.txt，新版本重新送審，舊訊息失效'() {
+		put('A', { photos: 2 });
+		await submitted();
+		const m1 = review('A');
+		react(m1, '✅');
+		say('全文：新的文案\n#新標籤', m1);
+		await dsync('2026-12-21T09:37:00');
+		assert.equal(fs.readFileSync(base + '/A/text.txt', 'utf8'), '測試文案 😀\n#標籤');
+		assert.equal(fs.readFileSync(base + '/A/draft-v1.txt', 'utf8'), '新的文案\n#新標籤');
+		const s = st('A');
+		assert.deepEqual([s.review.version, s.review.approved, s.review.draft], [2, null, 'draft-v1.txt']);
+		assert.equal(fs.readFileSync(base + '/A/送審副本-v2/text.txt', 'utf8'), '新的文案\n#新標籤');
+		assert(!fs.existsSync(base + '/A/送審副本-v1'));
+		const m2 = review('A');
+		assert.notEqual(m2.id, m1.id);
+		assert.equal(m2.embeds[0].description, '新的文案\n#新標籤');
+		assert.deepEqual(seeds(m2), [1, 2]);
+		assert.equal(said(/已換成你的文案（存成 draft-v1\.txt/), 1);
+		await dexec(MON);
+		await dexec('2026-12-21T13:30:00');
+		assert.equal(calls.length, 0);
+		assert.equal(st('A').review.version, 2);
+		react(m2, '✅');
+		await dexec('2026-12-21T14:30:00');
+		assert(calls.find((c) => c.key === FEED).utf.includes('新的文案'));
+		assert(!calls.find((c) => c.key === FEED).utf.includes('測試文案'));
+		assert.deepEqual(uploaded(), [1, 2]);
+	},
+	async '換過文案後又改 text.txt，改用 text.txt 重新送審；改 draft 也會重新送審'() {
+		put('A');
+		put('B');
+		await submitted();
+		for (const k of ['A', 'B']) say('全文：草稿', review(k));
+		await dsync('2026-12-21T09:37:00');
+		edit('A', 'text.txt', '使用者改的');
+		edit('B', 'draft-v1.txt', '改過的草稿');
+		await dexec('2026-12-21T10:30:00');
+		const a = st('A');
+		assert.deepEqual([a.review.version, a.review.draft], [3, undefined]);
+		assert.equal(fs.readFileSync(base + '/A/送審副本-v3/text.txt', 'utf8'), '使用者改的');
+		assert.equal(st('B').review.version, 3);
+		assert.equal(fs.readFileSync(base + '/B/送審副本-v3/text.txt', 'utf8'), '改過的草稿');
+	},
+	async '回覆舊版、沒用回覆、一般意見、🔄、別人的訊息：不猜測，各說明一次'() {
+		put('A');
+		await submitted();
+		const m1 = review('A');
+		say('隨便說說');
+		say('第二張換掉', m1);
+		say('全文：別人改的', m1, OTHER);
+		say('', m1);
+		react(m1, '🔄');
+		await dsync('2026-12-21T09:37:00');
+		assert.equal(said(/不確定你說的是哪一篇/), 1);
+		assert.equal(said(/依意見重寫需要 AI/), 1);
+		assert.equal(said(/🔄 需要 AI/), 1);
+		assert.equal(said(/Message Content Intent/), 1);
+		assert(!fs.existsSync(base + '/A/draft-v1.txt'));
+		const count = botTexts().length;
+		await dsync('2026-12-21T09:42:00');
+		assert.equal(botTexts().length, count);
+		edit('A', 'text.txt', '第二版');
+		await dexec('2026-12-21T10:30:00');
+		await dsync('2026-12-21T10:32:00');
+		say('全文：舊的', m1);
+		await dsync('2026-12-21T10:37:00');
+		assert.equal(said(/舊版的送審訊息/), 1);
+		assert(!fs.existsSync(base + '/A/draft-v1.txt'));
+	},
+	async '「全文：」太長或空白就不換，並說明原因'() {
+		put('A');
+		await submitted();
+		say('全文：' + '字'.repeat(2201), review('A'));
+		say('全文：  ', review('A'));
+		await dsync('2026-12-21T09:37:00');
+		assert.equal(said(/超過 IG 上限/), 1);
+		assert.equal(said(/後面沒有文案/), 1);
+		assert.equal(st('A').review.version, 1);
+		assert.deepEqual(fs.readdirSync(base + '/A').filter((f) => f.startsWith('draft')), []);
+	},
+	async '素材改過、還沒重新送審時回覆「全文：」，不換並說明'() {
+		put('A');
+		await submitted();
+		edit('A', '1.jpg', jpg(9));
+		say('全文：新的', review('A'));
+		await dsync('2026-12-21T09:37:00');
+		assert.equal(said(/素材剛被修改/), 1);
+		assert(!fs.existsSync(base + '/A/draft-v1.txt'));
+		assert.equal(st('A').review.version, 1);
+	},
+	async '只有最新版訊息有效：素材改過後，舊訊息的 ✅ 不算'() {
+		put('A');
+		await submitted();
+		const m1 = review('A');
+		edit('A', 'text.txt', '第二版');
+		await dexec('2026-12-21T10:30:00');
+		react(m1, '✅');
+		await dsync('2026-12-21T10:32:00');
+		assert.equal(reviews().length, 2);
+		await dexec(MON);
+		assert.equal(calls.length, 0);
+		react(review('A'), '✅');
+		await dexec('2026-12-21T13:30:00');
+		assert(calls.find((c) => c.key === FEED).utf.includes('第二版'));
+	},
+	async '送審訊息被刪除：撤回通過，重新貼一次'() {
+		put('A');
+		await submitted();
+		const m1 = review('A');
+		react(m1, '✅');
+		await dsync('2026-12-21T09:37:00');
+		dc.msgs.delete(m1.id);
+		await dsync('2026-12-21T09:42:00');
+		assert.equal(st('A').review.approved, null);
+		assert.equal(reviews().length, 1);
+		assert.match(review('A').content, /重新貼出/);
+		await dexec(MON);
+		assert.equal(calls.length, 0);
+		await dsync('2026-12-21T12:37:00');
+		assert.equal(reviews().length, 1);
+	},
+	async '讀不到 Discord（401、5xx、斷線）：不發新貼文、不當機，恢復後照常'() {
+		put('A');
+		await submitted();
+		react(review('A'), '✅');
+		await dsync('2026-12-21T09:37:00');
+		const rules = [() => [401, { message: '401: Unauthorized', code: 0 }], () => [502, {}], () => 'drop'];
+		for (const [i, make] of rules.entries()) {
+			dc.rule = make;
+			const before = dc.calls.length;
+			const o = await dexec(`2026-12-21T12:3${i}:00`);
+			assert.equal(calls.length, 0);
+			assert.equal(row(o, '（Discord）').狀態, 'Discord 有問題');
+			assert(dc.calls.length - before <= 2, '出錯時不可一直重試');
+			await dsync(`2026-12-21T12:4${i}:00`);
+		}
+		assert.match(row(await dexec('2026-12-21T12:50:00'), '（Discord）').說明, /連線失敗/);
+		dc.rule = null;
+		const o = await dexec('2026-12-21T13:30:00');
+		assert.equal(cnt(FEED), 1);
+		assert.equal(row(o, '（Discord）'), undefined);
+	},
+	async '429：等待時間短就重試，太長就下次再試'() {
+		put('A');
+		await submitted();
+		react(review('A'), '✅');
+		let count = 0;
+		dc.rule = (key) => key.startsWith('GET channels') && count++ < 1 && [429, { message: 'rate', retry_after: 0.5, global: false }];
+		await dexec(MON);
+		assert.equal(cnt(FEED), 1);
+		put('B');
+		await submitted('2026-12-21T14:30:00');
+		react(review('B'), '✅');
+		dc.rule = (key) => key.startsWith('GET channels') && [429, { message: 'rate', retry_after: 60, global: false }];
+		await dexec('2026-12-28T12:30:00');
+		assert.equal(cnt(FEED), 1);
+		dc.rule = null;
+		await dexec('2026-12-28T13:30:00');
+		assert.equal(cnt(FEED), 2);
+	},
+	async '貼送審訊息時斷線：下次先確認，不重複貼'() {
+		put('A');
+		await dexec('2026-12-21T09:30:00');
+		dc.rule = (key, method, p, call) => {
+			if (call.multipart) {
+				dc.rule = null;
+				return 'dropAfter';
+			}
+		};
+		await dsync('2026-12-21T09:32:00');
+		assert.equal(reviews().length, 1);
+		assert.equal(st('A').discord.messageId, undefined);
+		await dsync('2026-12-21T09:37:00');
+		assert.equal(reviews().length, 1);
+		assert.equal(st('A').discord.messageId, review('A').id);
+		assert.equal([...review('A').reactions.values()].filter((x) => x.users.has(BOT)).length, 4);
+	},
+	async '加圖示時中斷：下次補上缺少的圖示'() {
+		put('A');
+		await dexec('2026-12-21T09:30:00');
+		dc.rule = (key, method) => method === 'PUT' && [500, {}];
+		await dsync('2026-12-21T09:32:00');
+		dc.rule = null;
+		await dsync('2026-12-21T09:37:00');
+		assert.equal(reviews().length, 1);
+		assert.equal([...review('A').reactions.values()].filter((x) => x.users.has(BOT)).length, 4);
+	},
+	async 'Discord 送不出訊息不影響發布，通知恢復後補送一次'() {
+		put('A');
+		await submitted();
+		react(review('A'), '✅');
+		await dsync('2026-12-21T09:37:00');
+		dc.rule = (key, method) => method === 'POST' && [500, { message: 'oops' }];
+		await dexec(MON);
+		assert(isDone('A'));
+		await dsync('2026-12-21T12:32:00');
+		await dsync('2026-12-21T12:37:00');
+		dc.rule = null;
+		await dsync('2026-12-21T12:42:00');
+		await dsync('2026-12-21T12:47:00');
+		assert.equal(said(/已發布「A」/), 1);
+	},
+	async '被拒絕的送審訊息不會每 5 分鐘重送，改了素材才再試'() {
+		put('A');
+		await dexec('2026-12-21T09:30:00');
+		dc.rule = (key, method, p, call) => call.multipart && [400, { message: 'Invalid Form Body', code: 50035 }];
+		await dsync('2026-12-21T09:32:00');
+		await dsync('2026-12-21T09:37:00');
+		assert.equal(dc.calls.filter((c) => c.multipart).length, 1);
+		const o = await dexec('2026-12-21T10:30:00');
+		assert.match(row(o, 'A').審核狀態, /Discord 送審訊息失敗/);
+		dc.rule = null;
+		edit('A', 'text.txt', '第二版');
+		await dexec('2026-12-21T11:30:00');
+		await dsync('2026-12-21T11:32:00');
+		assert.equal(reviews().length, 1);
+	},
+	async '沒設定 Discord 照舊只看 status.json；只填一部分就不發新貼文'() {
+		put('A');
+		await ready(['A']);
+		let o = await exec(MON);
+		assert(isDone('A'));
+		assert.equal(row(o, '（Discord）'), undefined);
+		put('B');
+		await ready(['B'], '2026-12-21T14:30:00');
+		o = await exec('2026-12-28T12:30:00', { DISCORD_BOT_TOKEN: 'DT', DISCORD_CHANNEL_ID: CH });
+		assert.equal(cnt(FEED), 1);
+		assert.match(row(o, '（Discord）').說明, /設定不完整/);
+		o = await exec('2026-12-28T13:30:00', { ...DENV, DISCORD_USER_ID: 'abc' });
+		assert.equal(cnt(FEED), 1);
+		assert.equal(dc.calls.length, 0);
+	},
+	async '試跑：每 5 分鐘的讀取不連線，手動執行只貼一則連線測試'() {
+		put('A');
+		await dsync('2026-12-21T09:30:00', { DRY_RUN: 'true' });
+		assert.equal(dc.calls.length, 0);
+		await dexec('2026-12-21T09:31:00', { DRY_RUN: 'true' }, { $execution: { mode: 'trigger' } });
+		assert.equal(dc.calls.length, 0);
+		const o = await dexec('2026-12-21T09:32:00', { DRY_RUN: 'true' });
+		assert(o[0].json.結果.some((x) => /Discord 連線測試成功/.test(x)));
+		assert.equal(said(/連線測試成功/), 1);
+		assert.equal(reviews().length, 0);
+		assert.deepEqual(fs.readdirSync(base + '/A').sort(), ['1.jpg', 'text.txt']);
+		assert(!fs.existsSync(base + '/.discord.json'));
+		dc.rule = () => [401, { message: '401: Unauthorized', code: 0 }];
+		const bad = await dexec('2026-12-21T09:33:00', { DRY_RUN: 'true' });
+		assert(bad[0].json.結果.some((x) => /連線測試失敗.*token 無效/.test(x)));
+	},
+	async '到發文時間仍未審核提醒一次；整週沒通過就通知並重新排隊'() {
+		put('A');
+		await submitted();
+		for (const t of ['12:30', '13:30', '14:30']) {
+			await dexec(`2026-12-21T${t}:00`);
+			await dsync(`2026-12-21T${t.replace(':30', ':32')}:00`);
+		}
+		assert.equal(said(/⏰「A」預定 12\/21（一）12:30 發布，但還沒通過審核/), 1);
+		await dexec('2026-12-28T09:30:00');
+		await dsync('2026-12-28T09:32:00');
+		assert.equal(said(/「A」2026-12-21 那一週沒有通過審核/), 1);
+		assert.equal(st('A').schedule.week, '2026-12-28');
+	},
+	async '素材不足提醒一次，有新的缺口才再提醒'() {
+		put('A');
+		await submitted();
+		await dexec('2026-12-21T10:30:00');
+		await dsync('2026-12-21T10:32:00');
+		const stock = botTexts().filter((t) => t.includes('素材不足'));
+		assert.equal(stock.length, 1);
+		assert.match(stock[0], /12\/28（一）、1\/4（一）.*1\/25（一） 還沒有貼文/);
+		await dexec('2027-01-20T09:30:00');
+		await dsync('2027-01-20T09:32:00');
+		const next = botTexts().filter((t) => t.includes('素材不足'));
+		assert.equal(next.length, 2);
+		assert(next[1].includes('2/1（一）') && !next[1].includes('1/25'));
+	},
+	async '發布失敗通知附原因'() {
+		put('A');
+		await submitted();
+		react(review('A'), '✅');
+		rule = (k) => k === 'POST IG/media' && [400, { error: { message: 'bad ratio', code: 36003 } }];
+		await dexec(MON);
+		await dsync('2026-12-21T12:32:00');
+		assert.equal(said(/⚠️「A」發布失敗.*bad ratio/s), 1);
+	},
+	async '一次打很多則訊息，最多回覆 10 則，不會洗版'() {
+		put('A');
+		await submitted();
+		for (let i = 0; i < 15; i++) say('第 ' + i + ' 則');
+		await dsync('2026-12-21T09:37:00');
+		await dsync('2026-12-21T09:42:00');
+		assert.equal(said(/哪一篇/), 10);
+	},
+	async '「讀取 Discord 回應」遇到鎖就略過'() {
+		put('A');
+		await dexec('2026-12-21T09:30:00');
+		const before = dc.calls.length;
+		fs.writeFileSync(base + '/.lock', String(T('2026-12-21T09:31:00')));
+		await dsync('2026-12-21T09:32:00');
+		assert.equal(dc.calls.length, before);
+		assert(fs.existsSync(base + '/.lock'));
+	},
+	async 'status.json 的 draft 或 skip 被改壞就停下'() {
+		put('A');
+		await submitted();
+		const good = fs.readFileSync(`${base}/A/status.json`);
+		for (const change of [(s) => (s.review.draft = '../text.txt'), (s) => (s.schedule.skip = 'x')]) {
+			edit('A', 'status.json', good);
+			setStatus('A', change);
+			const o = await dexec(MON);
+			assert.equal(row(o, 'A').狀態, '需人工確認');
+		}
+		assert.equal(calls.length, 0);
+	},
+	// ---------- Codex 審查後補上的 Discord 情境 ----------
+	async '啟用 Discord 前手動通過的，要在 Discord 重新按 ✅ 才發'() {
+		put('A');
+		await ready(['A']);
+		await dexec(MON);
+		assert.equal(calls.length, 0);
+		await dsync('2026-12-21T12:32:00');
+		assert.equal(reviews().length, 1);
+		setStatus('A', (s) => (s.review.approved = s.review.version));
+		await dexec('2026-12-21T13:30:00');
+		assert.equal(calls.length, 0);
+		assert.equal(st('A').review.approved, null);
+		react(review('A'), '✅');
+		await dexec('2026-12-21T14:30:00');
+		assert.equal(cnt(FEED), 1);
+	},
+	async '上傳期間閒聊也先不發，下次讀過後照常發布'() {
+		put('A');
+		await submitted();
+		react(review('A'), '✅');
+		rule = (k) => {
+			if (k === 'POST IG/media') say('今天天氣真好');
+		};
+		await dexec(MON);
+		rule = null;
+		assert.equal(cnt(FEED), 0);
+		await dexec('2026-12-21T13:30:00');
+		assert.equal(cnt(FEED), 1);
+	},
+	async '第 5 次嘗試時 Discord 確認仍會通過'() {
+		put('A');
+		await submitted();
+		react(review('A'), '✅');
+		await dsync('2026-12-21T09:37:00');
+		setStatus('A', (s) => (s.attempts = 4));
+		await dexec(MON);
+		assert.equal(cnt(FEED), 1);
+	},
+	async '按 ✅ 和讀不到內容的回覆同一輪讀到：仍暫停'() {
+		put('A');
+		await submitted();
+		const m = review('A');
+		react(m, '✅');
+		say('', m);
+		await dexec(MON);
+		await dsync('2026-12-21T12:32:00');
+		await dexec('2026-12-21T13:30:00');
+		assert.equal(calls.length, 0);
+		assert.equal(said(/已通過/), 0);
+		unreact(m, '✅');
+		await dsync('2026-12-21T13:32:00');
+		react(m, '✅');
+		await dexec('2026-12-21T14:30:00');
+		assert.equal(cnt(FEED), 1);
+	},
+	async '讀取進度遺失時，中斷前那則送審訊息後的「全文：」也會處理'() {
+		put('A');
+		await dexec('2026-12-21T09:30:00');
+		dc.rule = (key, method, p, call) => {
+			if (call.multipart) {
+				dc.rule = null;
+				return 'dropAfter';
+			}
+		};
+		await dsync('2026-12-21T09:32:00');
+		const m = review('A');
+		react(m, '✅');
+		say('全文：馬上改', m);
+		fs.unlinkSync(base + '/.discord.json');
+		await dsync('2026-12-21T09:37:00');
+		assert.equal(st('A').review.draft, 'draft-v1.txt');
+		await dexec(MON);
+		assert.equal(calls.length, 0);
+	},
+	async '複製資料夾期間回覆換文案：移走複製品後也不沿用舊的 ✅'() {
+		put('A');
+		await submitted();
+		const m = review('A');
+		react(m, '✅');
+		await dsync('2026-12-21T09:37:00');
+		copyDir(base + '/A', base + '/A 複製');
+		say('全文：新文案', m);
+		await dsync('2026-12-21T09:42:00');
+		assert.equal(said(/目前有問題/), 1);
+		removeDir(base + '/A 複製');
+		await dexec(MON);
+		assert.equal(calls.length, 0);
+		unreact(m, '✅');
+		await dsync('2026-12-21T12:32:00');
+		react(m, '✅');
+		await dexec('2026-12-21T13:30:00');
+		assert.equal(cnt(FEED), 1);
+	},
+	async '.discord.json 寫不進去時不送出，也不會每次重送'() {
+		put('A');
+		await dexec('2026-12-21T09:30:00');
+		const file = base + '/.discord.json';
+		const real = fs.renameSync;
+		fs.renameSync = (from, to) => {
+			if (to.endsWith('.discord.json')) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+			return real(from, to);
+		};
+		try {
+			await dsync('2026-12-21T09:32:00');
+			await dsync('2026-12-21T09:37:00');
+		} finally {
+			fs.renameSync = real;
+		}
+		assert.equal(said(/素材不足/), 0);
+		await dsync('2026-12-21T09:42:00');
+		assert.equal(said(/素材不足/), 1);
+		assert(fs.existsSync(file));
+	},
+	async '.discord.json 結構不對（例如讀取進度不是數字）也當成損壞'() {
+		put('A');
+		await submitted();
+		react(review('A'), '✅');
+		fs.writeFileSync(base + '/.discord.json', JSON.stringify({ after: 'abc' }));
+		await dexec(MON);
+		assert.equal(calls.length, 0);
+		fs.writeFileSync(base + '/.discord.json', '[]');
+		await dexec('2026-12-21T13:30:00');
+		assert.equal(calls.length, 0);
+	},
+	async '通過後素材改壞時通知'() {
+		put('A');
+		await submitted();
+		react(review('A'), '✅');
+		await dsync('2026-12-21T09:37:00');
+		fs.unlinkSync(base + '/A/1.jpg');
+		await dexec('2026-12-21T10:30:00');
+		await dsync('2026-12-21T10:32:00');
+		assert.equal(said(/「A」通過後素材有問題/), 1);
+	},
+	async '多個日期的素材不足通知被擠掉後，之後還會再通知'() {
+		await dexec('2026-12-21T09:30:00');
+		const state = JSON.parse(fs.readFileSync(base + '/.discord.json', 'utf8'));
+		state.outbox.push(...Array.from({ length: 200 }, (x, i) => ({ text: '填充 ' + i })));
+		fs.writeFileSync(base + '/.discord.json', JSON.stringify(state));
+		await dexec('2026-12-21T10:30:00');
+		const after = JSON.parse(fs.readFileSync(base + '/.discord.json', 'utf8'));
+		assert(after.outbox.some((item) => /素材不足/.test(item.text)));
+	},
+	async '上傳照片期間撤回 ✅ 或換文案，都不公開發布'() {
+		for (const change of [(m) => unreact(m, '✅'), (m) => say('全文：上傳時改的', m)]) {
+			put('A');
+			await submitted();
+			const m = review('A');
+			react(m, '✅');
+			rule = (k) => {
+				if (k === 'POST IG/media') change(m);
+			};
+			const o = await dexec(MON);
+			rule = null;
+			assert.equal(cnt(FEED) + cnt(PUB), 0);
+			assert.equal(st('A').attempts, 0);
+			assert(o[0].json.結果.some((x) => /發布前確認 Discord 時沒有通過/.test(x)));
+			await dsync('2026-12-21T12:32:00');
+			assert.equal(st('A').review.approved, null);
+			calls = [];
+			removeDir(base + '/A');
+		}
+	},
+	async '發布前確認時讀不到 Discord 就不發'() {
+		put('A');
+		await submitted();
+		react(review('A'), '✅');
+		rule = (k) => {
+			if (k === 'POST IG/media') dc.rule = () => [502, {}];
+		};
+		await dexec(MON);
+		assert.equal(cnt(FEED) + cnt(PUB), 0);
+		rule = null;
+		dc.rule = null;
+		await dexec('2026-12-21T13:30:00');
+		assert.equal(cnt(FEED), 1);
+	},
+	async '訊息很多時分頁讀完，第 11 則以後的「全文：」也會處理'() {
+		put('A');
+		await submitted();
+		const m = review('A');
+		react(m, '✅');
+		for (let i = 0; i < 150; i++) say('閒聊 ' + i);
+		say('全文：最後才改的', m);
+		await dexec(MON);
+		assert.equal(calls.length, 0);
+		assert.equal(st('A').review.draft, 'draft-v1.txt');
+		assert.equal(said(/哪一篇/), 0);
+		await dsync('2026-12-21T12:32:00');
+		await dsync('2026-12-21T12:37:00');
+		assert.equal(said(/哪一篇/), 10);
+		assert.equal(said(/已換成你的文案/), 1);
+	},
+	async '讀不到本人對送審訊息的回覆內容：先暫停，重新按 ✅ 才解除'() {
+		put('A');
+		await submitted();
+		const m = review('A');
+		react(m, '✅');
+		await dsync('2026-12-21T09:37:00');
+		say('', m);
+		const o = await dexec(MON);
+		assert.equal(calls.length, 0);
+		assert.match(row(o, 'A').審核狀態, /讀不到你的回覆/);
+		await dsync('2026-12-21T12:32:00');
+		assert.equal(said(/Message Content Intent.*先不發布/), 1);
+		unreact(m, '✅');
+		await dsync('2026-12-21T12:37:00');
+		react(m, '✅');
+		await dexec('2026-12-21T13:30:00');
+		assert.equal(cnt(FEED), 1);
+	},
+	async '貼出送審訊息後中斷，使用者馬上回覆「全文：」也不會漏掉'() {
+		put('A');
+		await dexec('2026-12-21T09:30:00');
+		dc.rule = (key, method, p, call) => {
+			if (call.multipart) {
+				dc.rule = null;
+				return 'dropAfter';
+			}
+		};
+		await dsync('2026-12-21T09:32:00');
+		const m = review('A');
+		react(m, '✅');
+		say('全文：馬上改', m);
+		await dsync('2026-12-21T09:37:00');
+		assert.equal(st('A').review.draft, 'draft-v1.txt');
+		assert.equal(reviews().length, 2);
+	},
+	async '✅ 和 ⏭️ 衝突後拿掉 ✅：照樣讓出這週'() {
+		put('A');
+		await submitted();
+		const m = review('A');
+		react(m, '✅');
+		react(m, '⏭️');
+		await dsync('2026-12-21T09:37:00');
+		assert.equal(st('A').schedule.week, '2026-12-21');
+		unreact(m, '✅');
+		await dsync('2026-12-21T09:42:00');
+		assert.deepEqual([st('A').schedule.week, st('A').schedule.skip], ['', '2026-12-21']);
+	},
+	async '取消 ⏭️ 時還沒重新排程，也不會排回讓出的那一週'() {
+		put('A');
+		await submitted();
+		const m = review('A');
+		react(m, '⏭️');
+		await dsync('2026-12-21T09:37:00');
+		unreact(m, '⏭️');
+		react(m, '✅');
+		await dsync('2026-12-21T09:42:00');
+		await dexec(MON);
+		assert.equal(calls.length, 0);
+		assert.equal(st('A').schedule.week, '2026-12-28');
+	},
+	async '插隊貼文換文案後，重新通過時重新找日子'() {
+		const name = '[插隊] X';
+		put(name);
+		await submitted('2026-12-21T08:30:00');
+		react(review(name), '✅');
+		await dexec('2026-12-21T09:30:00');
+		assert.equal(st(name).schedule.date, '2026-12-21');
+		say('全文：新的', review(name));
+		await dsync('2026-12-21T09:37:00');
+		assert.equal(st(name).schedule.date, '');
+		react(review(name), '✅');
+		await dexec('2026-12-22T14:30:00');
+		assert.equal(calls.length, 0);
+		assert.equal(st(name).schedule.date, '2026-12-23');
+	},
+	async '別的執行占用過期鎖時，不會刪掉別人的鎖'() {
+		put('A');
+		await ready(['A']);
+		rule = (k) => {
+			if (k === FEED) fs.writeFileSync(base + '/.lock', `${clock} 別人`);
+		};
+		await exec(MON);
+		assert.equal(fs.readFileSync(base + '/.lock', 'utf8'), `${T(MON)} 別人`);
+	},
+	async '加不上圖示不擋通知和其他送審訊息'() {
+		put('A');
+		put('B');
+		await dexec('2026-12-21T09:30:00');
+		dc.rule = (key, method) => method === 'PUT' && [403, { message: 'Missing Permissions', code: 50013 }];
+		await dsync('2026-12-21T09:32:00');
+		assert.equal(reviews().length, 2);
+		assert.equal(said(/素材不足/), 1);
+		dc.rule = null;
+		await dsync('2026-12-21T09:37:00');
+		assert.equal(reviews().length, 2);
+		for (const m of reviews()) assert.equal([...m.reactions.values()].filter((x) => x.users.has(BOT)).length, 4);
+	},
+	async '貼出送審訊息後中斷，讀取進度又遺失時，在最近的訊息找回，不重貼'() {
+		put('A');
+		await dexec('2026-12-21T09:30:00');
+		dc.rule = (key, method, p, call) => {
+			if (call.multipart) {
+				dc.rule = null;
+				return 'dropAfter';
+			}
+		};
+		await dsync('2026-12-21T09:32:00');
+		fs.unlinkSync(base + '/.discord.json');
+		say('閒聊');
+		await dsync('2026-12-21T09:37:00');
+		assert.equal(reviews().length, 1);
+		assert.equal(st('A').discord.messageId, review('A').id);
+	},
+	async '通過後改素材、複製資料夾、過期都會通知'() {
+		put('A');
+		put('[指定 2026-12-22] B', { files: note('2026-12-22 18:00') });
+		await submitted();
+		react(review('A'), '✅');
+		await dsync('2026-12-21T09:37:00');
+		edit('A', 'text.txt', '改過');
+		await dexec('2026-12-21T10:30:00');
+		copyDir(base + '/[指定 2026-12-22] B', base + '/B 複製');
+		await dexec('2026-12-21T11:30:00');
+		removeDir(base + '/B 複製');
+		await dexec('2026-12-22T19:30:00');
+		await dsync('2026-12-22T19:32:00');
+		assert.equal(said(/「A」通過後素材被修改，已停止發布並重新送審/), 1);
+		assert.equal(said(/「B 複製」和「\[指定 2026-12-22\] B」是同一篇/), 1);
+		assert.equal(said(/「\[指定 2026-12-22\] B」已過期/), 1);
+	},
+	async 'DISCORD_USER_ID 填成 Bot 自己的 ID 時不通過'() {
+		put('A');
+		await submitted();
+		const env = { DISCORD_USER_ID: BOT };
+		const o = await dexec(MON, env);
+		assert.equal(calls.length, 0);
+		assert.match(row(o, '（Discord）').說明, /Bot 自己的 ID/);
+	},
+	async '429 要求等很久時，期間不再呼叫 Discord'() {
+		put('A');
+		await submitted();
+		dc.rule = () => [429, { message: 'rate', retry_after: 600, global: true }];
+		await dsync('2026-12-21T09:37:00');
+		dc.rule = null;
+		const before = dc.calls.length;
+		await dsync('2026-12-21T09:42:00');
+		await dexec('2026-12-21T09:45:00');
+		assert.equal(dc.calls.length, before);
+		await dsync('2026-12-21T09:48:00');
+		assert(dc.calls.length > before);
+	},
+	async '.discord.json 損壞時不覆寫、不發新貼文'() {
+		put('A');
+		await submitted();
+		react(review('A'), '✅');
+		fs.writeFileSync(base + '/.discord.json', '{壞掉');
+		const o = await dexec(MON);
+		assert.equal(calls.length, 0);
+		assert.equal(fs.readFileSync(base + '/.discord.json', 'utf8'), '{壞掉');
+		assert.match(row(o, '（Discord）').說明, /損壞/);
+	},
 	// ---------- 第一階段的保護 ----------
 	async '試跑不呼叫 API、不寫入任何檔案'() {
 		put('A');
@@ -1297,6 +2196,7 @@ server.listen(0, '127.0.0.1', async () => {
 		fs.mkdirSync(base + '/已發布');
 		calls = [];
 		rule = null;
+		resetDiscord();
 		convertRule = null;
 		try {
 			await t();

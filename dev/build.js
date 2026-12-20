@@ -14,14 +14,15 @@ const node = (id, name, type, typeVersion, position, parameters, extra = {}) => 
 });
 const codeNode = (id, name, position, jsCode, extra) =>
 	node(id, name, 'code', 2, position, { mode: 'runOnceForAllItems', language: 'javaScript', jsCode }, extra);
-// main.js 用在兩個節點，只有 STEP 不同
+// main.js 用在三個節點，只有 STEP 不同；discord.js 放在「開始執行」之前，裡面的常數才能使用
 const mainCode = (step) => {
 	const marker = "const STEP = 'publish';";
+	const start = '// ---------- 開始執行 ----------';
 	const source = code('main.js');
-	if (source.split(marker).length !== 2) {
-		throw new Error('main.js 找不到 STEP 設定');
+	if (source.split(marker).length !== 2 || source.split(start).length !== 2) {
+		throw new Error('main.js 找不到 STEP 設定或「開始執行」');
 	}
-	return `${source.replace(marker, `const STEP = '${step}';`)}\n\n${code('jpeg.js')}`;
+	return `${source.replace(marker, `const STEP = '${step}';`).replace(start, () => `${code('discord.js')}\n\n${start}`)}\n\n${code('jpeg.js')}`;
 };
 // 轉檔的任何一步出錯都要繼續走到「完成送審」，由它判斷哪一篇失敗
 const keepGoing = { onError: 'continueRegularOutput', alwaysOutputData: true };
@@ -34,6 +35,11 @@ const wf = {
 		}),
 		node('a2', 'n8n 啟動時檢查', 'n8nTrigger', 1, [0, 200], { events: ['init'] }),
 		node('a3', '手動執行', 'manualTrigger', 1, [0, 400], {}),
+		// 和每小時 30 分的發布檢查錯開
+		node('a4', '每 5 分鐘讀取 Discord', 'scheduleTrigger', 1.2, [0, 700], {
+			rule: { interval: [{ field: 'cronExpression', expression: '2-59/5 * * * *' }] },
+		}),
+		codeNode('d1', '讀取 Discord 回應', [260, 700], mainCode('discord')),
 		codeNode('b1', '檢查並發布', [260, 200], mainCode('publish')),
 		node('c1', '有照片要轉檔？', 'if', 2.2, [520, 200], {
 			conditions: {
@@ -110,6 +116,7 @@ const wf = {
 		每小時檢查: main('檢查並發布'),
 		'n8n 啟動時檢查': main('檢查並發布'),
 		手動執行: main('檢查並發布'),
+		'每 5 分鐘讀取 Discord': main('讀取 Discord 回應'),
 		檢查並發布: main('有照片要轉檔？'),
 		'有照片要轉檔？': {
 			main: [

@@ -39,6 +39,15 @@ const MAX_CAPTION = 2200;
 const MAX_HASHTAGS = 30;
 const BATCH_DAY = 20; // 每月 20 日起安排下個月的貼文
 const COPY_PREFIX = '送審副本-v';
+const DRAFT_NAME = /^draft-v(\d+)\.txt$/; // 使用者在 Discord 用「全文：」給的文案，不覆蓋 text.txt
+const DISCORD_FILE = path.join(ROOT, '.discord.json'); // 讀取進度、待送的通知
+const DISCORD_API = '/api/v10';
+const EMOJIS = { approve: '✅', redo: '🔄', skip: '⏭️', reject: '❌' };
+const MAX_DISCORD_CALLS = 150; // 每次執行最多呼叫 Discord 的次數，避免出錯時大量重試
+const MAX_DISCORD_SENDS = 10; // 每次執行最多送出的通知和回覆
+const MAX_REVIEW_SENDS = 5; // 每次執行最多貼出的送審訊息
+const MAX_PREVIEW_SIZE = 24 * 1024 * 1024; // Discord 一則訊息最多 25MiB
+const LOCK_WAIT_TRIES = 48; // 發布檢查遇到鎖時，每 5 秒再試一次，最多 4 分鐘
 
 // ---------- 設定 ----------
 function readConfig() {
@@ -62,6 +71,19 @@ function readConfig() {
 	if (!config.dryRun && !(config.pageId && config.igId && config.token)) {
 		throw new Error('正式發布需要在 .env 填寫 FB_PAGE_ID、IG_USER_ID、META_PAGE_TOKEN');
 	}
+	// Discord 三項都空白：不使用 Discord，審核只看 status.json；只填一部分或格式不對：不發布新貼文
+	const discord = {
+		token: String($env.DISCORD_BOT_TOKEN || '').trim(),
+		channel: String($env.DISCORD_CHANNEL_ID || '').trim(),
+		user: String($env.DISCORD_USER_ID || '').trim(),
+	};
+	const isId = (value) => /^\d{15,25}$/.test(value);
+	if (!discord.token && !discord.channel && !discord.user) {
+		discord.state = 'off';
+	} else {
+		discord.state = discord.token && isId(discord.channel) && isId(discord.user) ? 'on' : 'invalid';
+	}
+	config.discord = discord;
 	return config;
 }
 
@@ -267,8 +289,12 @@ function finishPhoto(content, profile) {
 	return result.length <= MAX_COPY_SIZE ? { content: result, ratio } : null;
 }
 
-function isValidSchedule({ kind, date, week }) {
+function isValidSchedule({ kind, date, week, skip }) {
 	if (![date, week].every((value) => value === '' || isDate(value))) {
+		return false;
+	}
+	// skip：在 Discord 按 ⏭️ 讓出的那一週，之後只排到更晚的週次
+	if (skip !== undefined && !(kind === 'weekly' && isDate(skip))) {
 		return false;
 	}
 	if (kind === 'weekly') {
@@ -292,7 +318,8 @@ function isValidStatus(status) {
 	return Boolean(id) && typeof id === 'string'
 		&& Boolean(schedule) && ['weekly', 'rush', 'fixed'].includes(schedule.kind)
 		&& isValidSchedule(schedule)
-		&& Boolean(review) && Number.isInteger(review.version) && review.version > 0;
+		&& Boolean(review) && Number.isInteger(review.version) && review.version > 0
+		&& (review.draft === undefined || (typeof review.draft === 'string' && DRAFT_NAME.test(review.draft)));
 }
 
 // 不轉檔但要提醒的照片和影片格式
@@ -306,6 +333,8 @@ function newPost(name, dir) {
 		caption: '',
 		photos: [],
 		unsupported: [],
+		hasText: false,
+		draft: '', // 使用中的 draft-vN.txt；空白表示用 text.txt
 		hasNote: false,
 		expiresAt: Infinity,
 		unchanged: false, // 目前的素材是否和送審副本相同
@@ -381,8 +410,15 @@ function loadPost(name, dir) {
 		}
 	}
 
+	// 用「全文：」換過文案後改用 draft；之後使用者又改了 text.txt，就以 text.txt 為準
+	post.hasText = files.includes('text.txt');
+	const { review } = post.status;
+	if (review && review.draft && files.includes(review.draft)) {
+		const text = post.hasText ? sha256(fs.readFileSync(path.join(dir, 'text.txt'))) : undefined;
+		post.draft = review.source && review.source['text.txt'] === text ? review.draft : '';
+	}
 	// 已發出其中一個平台後，總覽顯示當時的文案
-	const captionFile = isStarted(post) && files.includes('published.txt') ? 'published.txt' : 'text.txt';
+	const captionFile = isStarted(post) && files.includes('published.txt') ? 'published.txt' : post.draft || 'text.txt';
 	if (files.includes(captionFile)) {
 		post.caption = readText(path.join(dir, captionFile)).trim();
 	}
@@ -418,6 +454,16 @@ function listPosts(root) {
 		.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hant', { numeric: true }));
 }
 
+function findCaptionProblem(caption) {
+	if (caption.length > MAX_CAPTION) {
+		return `文案 ${caption.length} 字元，超過 IG 上限 ${MAX_CAPTION}`;
+	}
+	if ((caption.match(/[#＃][^\s#＃]+/g) || []).length > MAX_HASHTAGS) {
+		return `hashtag 超過 ${MAX_HASHTAGS} 個`;
+	}
+	return '';
+}
+
 function findProblem(post) {
 	if (post.materialProblem) {
 		return post.materialProblem;
@@ -426,13 +472,11 @@ function findProblem(post) {
 		return '缺少 text.txt 或內容是空的';
 	}
 	if (post.caption.includes('\uFFFD')) {
-		return 'text.txt 不是 UTF-8 編碼，請用記事本另存成 UTF-8';
+		return `${post.draft || 'text.txt'} 不是 UTF-8 編碼，請用記事本另存成 UTF-8`;
 	}
-	if (post.caption.length > MAX_CAPTION) {
-		return `文案 ${post.caption.length} 字元，超過 IG 上限 ${MAX_CAPTION}`;
-	}
-	if ((post.caption.match(/[#＃][^\s#＃]+/g) || []).length > MAX_HASHTAGS) {
-		return `hashtag 超過 ${MAX_HASHTAGS} 個`;
+	const captionProblem = findCaptionProblem(post.caption);
+	if (captionProblem) {
+		return captionProblem;
 	}
 	if (post.unsupported.length) {
 		return `不支援的檔案：${post.unsupported.join('、')}，照片請轉成 JPG、PNG 或 HEIC，或移出資料夾`;
@@ -463,7 +507,12 @@ function findProblem(post) {
 
 // ---------- 送審副本 ----------
 function sourceFiles(post) {
-	return ['text.txt', ...(post.hasNote ? ['note.txt'] : []), ...post.photos];
+	return [
+		...(post.hasText ? ['text.txt'] : []),
+		...(post.draft ? [post.draft] : []),
+		...(post.hasNote ? ['note.txt'] : []),
+		...post.photos,
+	];
 }
 
 function copyDirOf(post) {
@@ -571,9 +620,16 @@ function isStopped(post) {
 	return (post.status.attempts || 0) >= MAX_ATTEMPTS;
 }
 
+// 使用 Discord 時，還要有這一版的送審訊息，而且讀到的是本人的 ✅；已發出一邊的補發不受影響
 function isApproved(post) {
-	const { review } = post.status;
-	return Boolean(review) && review.approved === review.version && post.unchanged;
+	const { review, discord } = post.status;
+	if (!review || review.approved !== review.version || !post.unchanged) {
+		return false;
+	}
+	if (config.discord.state === 'off' || isStarted(post)) {
+		return true;
+	}
+	return Boolean(discord) && discord.version === review.version && discord.decision === 'approve';
 }
 
 // 每週的貼文只在當週有效；所有貼文都不能超過最晚發布時間
@@ -680,6 +736,9 @@ function plan(posts, donePosts, now, config, converted = new Map()) {
 			const isBroken = post.materialProblem && !post.isSettling && now >= toTime(schedule.date, config.minutes);
 			// 當週沒發出、已過期，或到了發布時間素材仍有問題：讓出這一週並重新排隊，已通過的不用重審
 			if (isOver || isBroken || now > post.expiresAt) {
+				if (isOver && post.unchanged && !isApproved(post)) {
+					post.missedWeek = schedule.week; // 整週都沒通過審核，通知使用者
+				}
 				Object.assign(schedule, { date: '', week: '' });
 			}
 		}
@@ -699,6 +758,7 @@ function plan(posts, donePosts, now, config, converted = new Map()) {
 			continue;
 		}
 		const next = usable.find((post) => post.tag.kind === 'weekly' && !post.status.schedule.week
+			&& !(post.status.schedule.skip && slot.week <= post.status.schedule.skip)
 			&& post.expiresAt >= toTime(slot.date, config.minutes));
 		if (next) {
 			Object.assign(next.status.schedule, slot);
@@ -726,9 +786,15 @@ function submit(post, now, result) {
 	if (!result || !isSameSource(post, result.source)) {
 		return;
 	}
+	if (status.review && status.review.approved === status.review.version) {
+		post.resubmitted = status.review.version; // 通過後素材被改，通知使用者
+	}
 	post.oldCopy = status.review ? copyDirOf(post) : '';
 	status.id = status.id || `${now.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 	status.review = { version: status.review ? status.review.version + 1 : 1, approved: null, submittedAt: formatTime(now), source: result.source };
+	if (post.draft) {
+		status.review.draft = post.draft;
+	}
 	// 資料夾已存在時換下一個版本號，不清空來路不明的檔案
 	while (fs.existsSync(copyDirOf(post))) {
 		status.review.version += 1;
@@ -741,16 +807,18 @@ function submit(post, now, result) {
 	post.unchanged = true;
 }
 
-// 副本的照片依發布順序命名為 01.jpg、02.jpg……
+// 副本的照片依發布順序命名為 01.jpg、02.jpg……；副本的 text.txt 是要發布的文案（可能來自 draft）
 function writeCopy(post) {
 	const { review } = post.status;
 	const target = copyDirOf(post);
-	const files = sourceFiles(post)
+	const sources = sourceFiles(post)
 		.filter((name) => !post.photos.includes(name))
 		.map((name) => [name, fs.readFileSync(path.join(post.dir, name))]);
-	if (!files.every(([name, content]) => sha256(content) === review.source[name])) {
+	if (!sources.every(([name, content]) => sha256(content) === review.source[name])) {
 		throw new Error('素材剛被修改，下次再處理');
 	}
+	const caption = sources.find(([name]) => name === (post.draft || 'text.txt'));
+	const files = [['text.txt', caption[1]], ...sources.filter(([name]) => name === 'note.txt')];
 	post.result.photos.forEach((content, index) => files.push([`${String(index + 1).padStart(2, '0')}.jpg`, content]));
 	fs.mkdirSync(target);
 	post.newCopy = target;
@@ -1128,6 +1196,18 @@ async function publish(config, post) {
 		return;
 	}
 
+	// 公開前最後確認一次 Discord：上傳照片期間使用者可能撤回或換了文案
+	if (!isStarted(post) && !(await confirmApproval(config, post, Date.now()))) {
+		const fresh = tryLoadPost(post.name, post.dir);
+		if (!fresh.problem) {
+			post.status = fresh.status;
+			post.status.attempts = Math.max(0, (post.status.attempts || 1) - 1);
+			saveStatus(post);
+		}
+		post.unchanged = false;
+		post.isNotConfirmed = true;
+		return;
+	}
 	if (status.fb.state !== 'done') {
 		const params = { message: post.caption };
 		status.photoIds.forEach((id, index) => {
@@ -1203,7 +1283,19 @@ function postpone(posts, now, config) {
 
 async function run(config, now) {
 	const today = toDate(now);
-	const notes = config.dryRun ? [] : moveFinished(now);
+	const notes = [];
+	// 先讀取 Discord 的圖示和回覆，再決定是否發布（包括開機後的第一次檢查）
+	let isDiscordRead = true;
+	if (config.dryRun) {
+		if (isManual && config.discord.state !== 'off') {
+			notes.push(...await testDiscord(config));
+		}
+	} else {
+		const discord = await syncDiscord(config, now, 'read');
+		isDiscordRead = discord.ok;
+		notes.push(...discord.notes);
+		notes.push(...moveFinished(now));
+	}
 	const posts = listPosts(ROOT);
 	const donePosts = listPosts(DONE_DIR);
 	markDuplicates(posts, donePosts);
@@ -1212,6 +1304,7 @@ async function run(config, now) {
 	const before = new Map(posts.map((post) => [post, JSON.stringify(post.status)]));
 	plan(posts, donePosts, now, config);
 	posts.filter((post) => JSON.stringify(post.status) !== before.get(post)).forEach(savePlan);
+	queueReviewNotices(posts, now);
 	const finish = (extra) => {
 		// 試跑時每小時都會重轉同一批照片，所以只在手動執行時轉檔
 		if (config.dryRun && !isManual) {
@@ -1238,8 +1331,12 @@ async function run(config, now) {
 		.filter((item) => isStarted(item) && classify(item, now).ready)
 		.sort((a, b) => (deadlineOf(a) < deadlineOf(b) ? -1 : 1));
 	const isUrgent = retries.length && deadlineOf(retries[0]) < now + CHECK_INTERVAL;
-	const newPost = isDayUsed(today) || isReserved(posts, now, config) ? undefined : listDue()[0];
+	// 讀不到 Discord 時無法確認使用者有沒有撤回通過，所以不發新貼文；補發另一個平台不受影響
+	const newPost = isDayUsed(today) || isReserved(posts, now, config) || !isDiscordRead ? undefined : listDue()[0];
 	const post = isUrgent ? retries[0] : newPost || retries[0];
+	if (!isDiscordRead && !post && listDue().length) {
+		notes.push('Discord 讀取失敗，暫停發布新貼文，下次檢查再試');
+	}
 
 	if (!post) {
 		notes.push('目前沒有已通過且到期的貼文');
@@ -1249,9 +1346,13 @@ async function run(config, now) {
 		notes.push(`【試跑】現在會發布「${post.name}」`);
 		return finish({ preview: { 照片: post.photos, 文案: post.caption } });
 	}
+	const attempts = post.status.attempts;
 	await publish(config, post);
 	const result = classify(post, now);
-	notes.push(`「${post.name}」${result.label}${result.note ? `：${result.note}` : ''}`);
+	notes.push(`「${post.name}」${post.isNotConfirmed ? '發布前確認 Discord 時沒有通過（已撤回、上傳期間有新訊息或讀不到 Discord），這次不發布' : `${result.label}${result.note ? `：${result.note}` : ''}`}`);
+	if (post.status.attempts !== attempts) {
+		queueResultNotice(post, result);
+	}
 	// 上傳可能跨過午夜，重新取得時間
 	const finishedAt = Date.now();
 	if (isDayUsed(toDate(finishedAt))) {
@@ -1273,6 +1374,8 @@ function runSubmit(config, now, convert, profiles) {
 	const missing = plan(posts, donePosts, now, config, converted);
 	posts.filter((post) => JSON.stringify(post.status) !== before.get(post)).forEach(savePlan);
 	logSaveFailures(posts, converted, now);
+	queueReviewNotices(posts, now);
+	queueStockNotice(missing);
 
 	if (config.dryRun) {
 		for (const post of posts) {
@@ -1298,7 +1401,15 @@ function describeReview(post) {
 	if (isFinished(post) || isApproved(post)) {
 		return `已通過（第 ${review.version} 版）`;
 	}
-	return post.unchanged ? `待審核（第 ${review.version} 版）` : '需重新送審';
+	const discord = post.status.discord;
+	const decisions = { skip: '，這次不發（⏭️）', reject: '，已退回（❌），等待修改', conflict: '，圖示衝突，請只留一個', hold: '，讀不到你的回覆，暫停' };
+	let extra = '';
+	if (discord && discord.failedVersion === review.version) {
+		extra = `，Discord 送審訊息失敗：${discord.error}`;
+	} else if (discord && discord.version === review.version) {
+		extra = decisions[discord.decision] || '';
+	}
+	return post.unchanged ? `待審核（第 ${review.version} 版${extra}）` : '需重新送審';
 }
 
 function buildOverview({ posts, donePosts, missing }, now) {
@@ -1332,6 +1443,21 @@ function buildOverview({ posts, donePosts, missing }, now) {
 			IG連結: '',
 		});
 	}
+	const discordProblem = describeDiscordProblem();
+	if (discordProblem) {
+		rows.push({
+			資料夾名稱: '（Discord）',
+			預定日期: '',
+			狀態: 'Discord 有問題',
+			審核狀態: '',
+			說明: discordProblem,
+			文案: '',
+			照片數: 0,
+			發布時間: '',
+			FB連結: '',
+			IG連結: '',
+		});
+	}
 	// 未發布的依預定日期排在前面，沒有日期的在後，已發布的排最後
 	const keyOf = (row) => `${row.狀態 === '已發布' ? 1 : 0}${row.預定日期 || '9999'}`;
 	rows.sort((a, b) => (keyOf(a) === keyOf(b)
@@ -1340,15 +1466,25 @@ function buildOverview({ posts, donePosts, missing }, now) {
 	return rows.length ? rows : [{ 資料夾名稱: '（目前沒有素材）' }];
 }
 
+// 鎖的內容是「時間 編號」，只刪除自己的鎖
+const LOCK_OWNER = Math.random().toString(36).slice(2, 10);
+
 function acquireLock(now) {
-	if (fs.existsSync(LOCK_FILE)) {
-		const lockedAt = Number(readText(LOCK_FILE)) || fs.statSync(LOCK_FILE).mtimeMs;
-		if (now - lockedAt > LOCK_EXPIRE) {
-			fs.unlinkSync(LOCK_FILE);
+	try {
+		if (fs.existsSync(LOCK_FILE)) {
+			const lockedAt = parseInt(readText(LOCK_FILE), 10) || fs.statSync(LOCK_FILE).mtimeMs;
+			if (now - lockedAt > LOCK_EXPIRE) {
+				fs.unlinkSync(LOCK_FILE);
+			}
 		}
+	} catch (error) {
+		if (error.code === 'ENOENT') {
+			return false; // 鎖剛好被別的執行刪除，稍後再試
+		}
+		throw error;
 	}
 	try {
-		fs.writeFileSync(LOCK_FILE, String(now), { flag: 'wx' });
+		fs.writeFileSync(LOCK_FILE, `${now} ${LOCK_OWNER}`, { flag: 'wx' });
 		return true;
 	} catch (error) {
 		if (error.code === 'EEXIST') {
@@ -1358,18 +1494,52 @@ function acquireLock(now) {
 	}
 }
 
+function releaseLock() {
+	try {
+		if (readText(LOCK_FILE).split(' ')[1] === LOCK_OWNER) {
+			fs.unlinkSync(LOCK_FILE);
+		}
+	} catch (error) {
+		// 鎖已經不在（例如被當成過期回收），不用處理
+	}
+}
+
+// ---------- 開始執行 ----------
 const config = readConfig();
-const now = Date.now();
+let now = Date.now();
 if (!fs.existsSync(ROOT)) {
 	throw new Error('找不到 materials 資料夾，請確認 docker-compose.yml 的掛載設定');
 }
 const isManual = $execution.mode === 'test';
+// 「讀取 Discord 回應」：每 5 分鐘讀取圖示和回覆、貼出送審訊息和通知，不發布
+if (STEP === 'discord') {
+	if (config.dryRun || config.discord.state === 'off') {
+		const reason = config.dryRun ? '試跑模式不連線 Discord（手動執行流程時會測試連線）' : '沒有設定 Discord，審核只看 status.json';
+		return [{ json: { 結果: [reason] } }];
+	}
+	if (!acquireLock(now)) {
+		return [{ json: { 結果: ['另一次檢查正在執行，本次略過'] } }];
+	}
+	try {
+		const { notes } = await syncDiscord(config, now, 'full');
+		return [{ json: { 結果: notes.length ? notes : ['Discord 讀取完成'] } }];
+	} finally {
+		releaseLock();
+	}
+}
 const isSubmit = STEP === 'submit';
 const previous = isSubmit ? $('檢查並發布').first().json : {};
 if (previous.skipped) {
 	return [{ json: { 結果: previous.結果, updateOverview: false, rows: [] } }];
 }
-if (!acquireLock(now)) {
+// 遇到 Discord 正在讀取時稍等，避免整點的發布被略過、轉好的照片被當成中斷；上鎖本身仍沒有 await
+let isLocked = acquireLock(now);
+for (let count = 0; !isLocked && count < LOCK_WAIT_TRIES; count++) {
+	await wait(5000);
+	now = Date.now();
+	isLocked = acquireLock(now);
+}
+if (!isLocked) {
 	const notes = [...(previous.結果 || []), '另一次檢查正在執行，本次略過'];
 	return [{ json: { 結果: notes, skipped: true, updateOverview: false, rows: [] } }];
 }
@@ -1398,7 +1568,7 @@ try {
 		},
 	}];
 } finally {
-	fs.unlinkSync(LOCK_FILE);
+	releaseLock();
 	if (isSubmit && previous.convert) {
 		try {
 			removeCopy(previous.convert.dir);
