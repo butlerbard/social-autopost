@@ -46,13 +46,20 @@ materials\
 
 先確認 IG 專業帳號已連結粉絲專頁。Meta 的畫面時常調整，名稱可能略有不同。
 
-1. 到 <https://developers.facebook.com/apps/> 建立應用程式，加入粉絲專頁管理和 Instagram（使用 Facebook 登入）的功能。
+1. 到 <https://developers.facebook.com/apps/> 建立應用程式，使用案例勾選這兩項：
+	- 管理 Instagram 的訊息和內容：進入後選「含有 Facebook 登入的 API 設定」
+	- 管理粉絲專頁的所有內容
+
+	再到兩個使用案例的「權限和功能」，加入步驟 2 列出的權限。
 2. 開啟「圖形 API 測試工具」（Graph API Explorer），選擇剛建立的應用程式，取得用戶 token，並勾選：
 	- `pages_show_list`
 	- `pages_read_engagement`
 	- `pages_manage_posts`
 	- `instagram_basic`
 	- `instagram_content_publish`
+	- `business_management`
+
+	產生 token 時會跳出視窗，要選擇發文的粉專和 IG 帳號。
 
 	如果你的粉專權限是透過 Meta 商業管理平台取得的，可能還需要 `ads_read` 或 `ads_management`。
 3. 到「存取權杖偵錯工具」（Access Token Debugger）貼上這個 token，按「延伸存取權杖」，換成長期 token。
@@ -70,13 +77,15 @@ materials\
 	| `instagram_business_account` 裡的 `id` | `IG_USER_ID` |
 	| `access_token` | `META_PAGE_TOKEN` |
 
+	查詢結果裡的雙引號 `"` 和逗號不要填進去。`GRAPH_VERSION` 使用 `v27.0`，這是實際發文測試成功的版本。
+
 6. 檢查設定。這只會讀取資料，不會發文，也無法確認發文權限：
 
 	```powershell
 	powershell -ExecutionPolicy Bypass -File scripts\check-meta.ps1
 	```
 
-應用程式若停在「開發」模式，貼文可能只有應用程式管理員看得到。正式使用前請切換成「上線」模式，並用其他帳號確認看得到貼文。
+應用程式尚未發佈時，程式發的 FB 貼文別人看不到。正式使用前，請在應用程式設定填入公開的隱私政策網址，再到左側「發佈」頁面發佈應用程式，並請不是粉專管理員的人確認看得到貼文。發佈不會讓別人能使用你的粉專。
 
 token 等同粉專的發文權限，不要貼到對話、Discord 或上傳到網路。
 
