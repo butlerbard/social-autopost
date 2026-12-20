@@ -1,0 +1,26 @@
+services:
+  n8n:
+    image: n8nio/n8n:2.49.9
+    container_name: social-autopost-n8n
+    # Docker 啟動時自動啟動 n8n
+    restart: unless-stopped
+    # 只允許這台電腦連線
+    ports:
+      - "127.0.0.1:5678:5678"
+    env_file:
+      - .env
+    environment:
+      TZ: Asia/Taipei
+      GENERIC_TIMEZONE: Asia/Taipei
+      # 讓流程能讀寫素材資料夾、連線到 Meta、讀取 .env 設定
+      NODE_FUNCTION_ALLOW_BUILTIN: fs,path,https
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      N8N_RESTRICT_FILE_ACCESS_TO: /files
+      # 多張照片上傳較久，單次執行上限 15 分鐘
+      N8N_RUNNERS_TASK_TIMEOUT: "900"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./materials:/files/materials
+
+volumes:
+  n8n_data:

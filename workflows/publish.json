@@ -1,0 +1,216 @@
+{
+	"name": "社群自動發文（第一階段）",
+	"nodes": [
+		{
+			"id": "a1",
+			"name": "每小時檢查",
+			"type": "n8n-nodes-base.scheduleTrigger",
+			"typeVersion": 1.2,
+			"position": [
+				0,
+				0
+			],
+			"parameters": {
+				"rule": {
+					"interval": [
+						{
+							"field": "hours",
+							"hoursInterval": 1,
+							"triggerAtMinute": 30
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "a2",
+			"name": "n8n 啟動時檢查",
+			"type": "n8n-nodes-base.n8nTrigger",
+			"typeVersion": 1,
+			"position": [
+				0,
+				200
+			],
+			"parameters": {
+				"events": [
+					"init"
+				]
+			}
+		},
+		{
+			"id": "a3",
+			"name": "手動執行",
+			"type": "n8n-nodes-base.manualTrigger",
+			"typeVersion": 1,
+			"position": [
+				0,
+				400
+			],
+			"parameters": {}
+		},
+		{
+			"id": "b1",
+			"name": "檢查並發布",
+			"type": "n8n-nodes-base.code",
+			"typeVersion": 2,
+			"position": [
+				260,
+				200
+			],
+			"parameters": {
+				"mode": "runOnceForAllItems",
+				"language": "javaScript",
+				"jsCode": "// 檢查素材 → 判斷本週是否該發文 → 發布到 FB、IG → 產生總覽資料\n// 狀態存在各貼文資料夾的 status.json；寫入順序的重點是「寧可停下來問人，也不重複發文」。\nconst fs = require('fs');\nconst path = require('path');\nconst https = require('https');\n\nconst ROOT = '/files/materials';\nconst DONE_DIR = path.join(ROOT, '已發布');\nconst LOCK_FILE = path.join(ROOT, '.lock');\nconst CACHE_FILE = path.join(ROOT, '.overview-cache.json');\nconst OVERVIEW_FILE = path.join(ROOT, '總覽.xlsx');\n\nconst MINUTE = 60 * 1000;\nconst DAY = 24 * 60 * MINUTE;\nconst TAIPEI_OFFSET = 8 * 60 * MINUTE;\nconst STABLE_TIME = 5 * MINUTE;\nconst LOCK_EXPIRE = 20 * MINUTE;\nconst MAX_ATTEMPTS = 5;\nconst MAX_PHOTOS = 10;\nconst MAX_PHOTO_SIZE = 8 * 1024 * 1024;\nconst MAX_CAPTION = 2200;\nconst MAX_HASHTAGS = 30;\n\n// ---------- 設定 ----------\nfunction readConfig() {\n\tconst weekday = Number($env.PUBLISH_WEEKDAY || 1);\n\tconst time = /^([01]\\d|2[0-3]):([0-5]\\d)$/.exec($env.PUBLISH_TIME || '12:30');\n\tif (!Number.isInteger(weekday) || weekday < 1 || weekday > 7) {\n\t\tthrow new Error('.env 的 PUBLISH_WEEKDAY 必須是 1（週一）到 7（週日）');\n\t}\n\tif (!time) {\n\t\tthrow new Error('.env 的 PUBLISH_TIME 格式必須是 HH:MM，例如 12:30');\n\t}\n\tconst config = {\n\t\tdryRun: String($env.DRY_RUN || 'true').trim().toLowerCase() !== 'false',\n\t\tweekday,\n\t\tminutes: Number(time[1]) * 60 + Number(time[2]),\n\t\tversion: $env.GRAPH_VERSION || 'v26.0',\n\t\tpageId: $env.FB_PAGE_ID || '',\n\t\tigId: $env.IG_USER_ID || '',\n\t\ttoken: $env.META_PAGE_TOKEN || '',\n\t};\n\tif (!config.dryRun && !(config.pageId && config.igId && config.token)) {\n\t\tthrow new Error('正式發布需要在 .env 填寫 FB_PAGE_ID、IG_USER_ID、META_PAGE_TOKEN');\n\t}\n\treturn config;\n}\n\n// ---------- 時間（一律以台灣時間計算，一週從週一開始） ----------\nfunction getWeek(now, config) {\n\tconst local = new Date(now + TAIPEI_OFFSET);\n\tconst midnight = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());\n\tconst monday = midnight - ((local.getUTCDay() + 6) % 7) * DAY;\n\tconst publishAt = monday + (config.weekday - 1) * DAY + config.minutes * MINUTE;\n\treturn {\n\t\tkey: new Date(monday).toISOString().slice(0, 10),\n\t\tisDue: local.getTime() >= publishAt,\n\t};\n}\n\nfunction formatTime(time) {\n\treturn new Date(time + TAIPEI_OFFSET).toISOString().slice(0, 16).replace('T', ' ');\n}\n\n// ---------- 檔案 ----------\nfunction readText(file) {\n\treturn fs.readFileSync(file).toString('utf8').replace(/^\\uFEFF/, '');\n}\n\nfunction writeFileSafely(file, content) {\n\t// 強制寫入硬碟後才換名，避免斷電時遺失「發布中」紀錄\n\tconst handle = fs.openSync(`${file}.tmp`, 'w');\n\ttry {\n\t\tfs.writeFileSync(handle, content, 'utf8');\n\t\tfs.fsyncSync(handle);\n\t} finally {\n\t\tfs.closeSync(handle);\n\t}\n\tfs.renameSync(`${file}.tmp`, file);\n}\n\nfunction saveStatus(post) {\n\twriteFileSafely(path.join(post.dir, 'status.json'), JSON.stringify(post.status, null, '\\t'));\n}\n\nfunction readPhoto(file) {\n\tconst content = fs.readFileSync(file);\n\tconst isJpeg = content.length > 3 && content[0] === 0xff && content[1] === 0xd8 && content[2] === 0xff;\n\treturn { content, isJpeg };\n}\n\nfunction isValidStatus(status) {\n\tconst states = ['pending', 'publishing', 'done', 'failed'];\n\treturn Boolean(status) && typeof status === 'object'\n\t\t&& [status.fb, status.ig].every((item) => item && states.includes(item.state));\n}\n\nfunction newPost(name, dir) {\n\treturn {\n\t\tname,\n\t\tdir,\n\t\tstatus: { fb: { state: 'pending' }, ig: { state: 'pending' } },\n\t\tcaption: '',\n\t\tphotos: [],\n\t\tunsupported: [],\n\t\tproblem: '',\n\t};\n}\n\nfunction loadPost(name, dir) {\n\tconst post = newPost(name, dir);\n\tconst files = fs.readdirSync(dir);\n\tconst statusFile = path.join(dir, 'status.json');\n\n\tif (files.includes('status.json')) {\n\t\tlet status = null;\n\t\ttry {\n\t\t\tstatus = JSON.parse(readText(statusFile));\n\t\t} catch (error) {\n\t\t\t// 無法解析時視為內容異常，由下方統一處理\n\t\t}\n\t\tif (isValidStatus(status)) {\n\t\t\tpost.status = status;\n\t\t} else {\n\t\t\tpost.problem = 'status.json 內容異常，請先確認是否已發布';\n\t\t}\n\t}\n\n\t// 已發出其中一個平台後，固定沿用當時的文案\n\tconst captionFile = files.includes('published.txt') ? 'published.txt' : 'text.txt';\n\tif (files.includes(captionFile)) {\n\t\tpost.caption = readText(path.join(dir, captionFile)).trim();\n\t}\n\tpost.photos = files\n\t\t.filter((file) => /\\.jpe?g$/i.test(file) && !file.startsWith('.'))\n\t\t.sort((a, b) => a.localeCompare(b, 'zh-Hant', { numeric: true }));\n\tpost.unsupported = files.filter((file) => /\\.(png|heic|heif|webp|gif|bmp|tiff?|mp4|mov)$/i.test(file));\n\treturn post;\n}\n\n// 單一資料夾讀取失敗時只停下該篇，不影響其他貼文\nfunction tryLoadPost(name, dir) {\n\ttry {\n\t\treturn loadPost(name, dir);\n\t} catch (error) {\n\t\treturn { ...newPost(name, dir), problem: `資料夾無法讀取：${error.message}` };\n\t}\n}\n\nfunction listPosts(root) {\n\tif (!fs.existsSync(root)) {\n\t\treturn [];\n\t}\n\treturn fs.readdirSync(root, { withFileTypes: true })\n\t\t.filter((entry) => entry.isDirectory() && entry.name !== '已發布' && !/^[._]/.test(entry.name))\n\t\t.map((entry) => tryLoadPost(entry.name, path.join(root, entry.name)))\n\t\t.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hant', { numeric: true }));\n}\n\nfunction findProblem(post, now) {\n\tif (post.problem) {\n\t\treturn post.problem;\n\t}\n\tif (!post.caption) {\n\t\treturn '缺少 text.txt 或內容是空的';\n\t}\n\tif (post.caption.includes('\\uFFFD')) {\n\t\treturn 'text.txt 不是 UTF-8 編碼，請用記事本另存成 UTF-8';\n\t}\n\tif (post.caption.length > MAX_CAPTION) {\n\t\treturn `文案 ${post.caption.length} 字元，超過 IG 上限 ${MAX_CAPTION}`;\n\t}\n\tif ((post.caption.match(/[#＃][^\\s#＃]+/g) || []).length > MAX_HASHTAGS) {\n\t\treturn `hashtag 超過 ${MAX_HASHTAGS} 個`;\n\t}\n\tif (post.unsupported.length) {\n\t\treturn `不支援的檔案：${post.unsupported.join('、')}，照片請轉成 JPG`;\n\t}\n\tif (!post.photos.length) {\n\t\treturn '沒有 JPG 照片';\n\t}\n\tif (post.photos.length > MAX_PHOTOS) {\n\t\treturn `照片 ${post.photos.length} 張，超過上限 ${MAX_PHOTOS} 張`;\n\t}\n\tfor (const photo of post.photos) {\n\t\tconst file = path.join(post.dir, photo);\n\t\tif (fs.statSync(file).size > MAX_PHOTO_SIZE) {\n\t\t\treturn `${photo} 超過 8MB，請先縮小`;\n\t\t}\n\t\tif (!readPhoto(file).isJpeg) {\n\t\t\treturn `${photo} 不是真正的 JPG，請重新轉檔`;\n\t\t}\n\t}\n\tconst targets = [post.dir, ...['text.txt', ...post.photos].map((file) => path.join(post.dir, file))];\n\tif (targets.some((target) => Math.abs(now - fs.statSync(target).mtimeMs) < STABLE_TIME)) {\n\t\treturn '剛更新，等檔案 5 分鐘沒有變動後再處理';\n\t}\n\treturn '';\n}\n\n// ---------- 狀態判斷 ----------\nfunction classify(post, weekKey, now) {\n\tconst { fb, ig, week, attempts } = post.status;\n\tconst states = [fb.state, ig.state];\n\tconst errors = [fb.error && `FB：${fb.error}`, ig.error && `IG：${ig.error}`].filter(Boolean).join('；');\n\n\tif (post.problem) {\n\t\treturn { label: '需人工確認', note: post.problem };\n\t}\n\tif (states.every((state) => state === 'done')) {\n\t\treturn { label: '已發布', note: '', finished: true };\n\t}\n\tif (states.includes('publishing')) {\n\t\treturn { label: '需人工確認', note: `無法確定是否已發出，請到 FB、IG 查看後修改 status.json。${errors}` };\n\t}\n\tif (states.includes('done')) {\n\t\tif (week !== weekKey) {\n\t\t\treturn { label: '部分發布（已逾期）', note: errors };\n\t\t}\n\t\tif (attempts >= MAX_ATTEMPTS) {\n\t\t\treturn { label: '部分發布（停止重試）', note: errors };\n\t\t}\n\t\treturn { label: '部分發布，待補發', note: errors, ready: true };\n\t}\n\tif (attempts >= MAX_ATTEMPTS) {\n\t\treturn { label: '發布失敗（停止重試）', note: errors };\n\t}\n\tlet problem;\n\ttry {\n\t\tproblem = findProblem(post, now);\n\t} catch (error) {\n\t\tproblem = `檔案無法讀取：${error.message}`;\n\t}\n\tif (problem) {\n\t\treturn { label: '素材有問題', note: problem };\n\t}\n\treturn { label: errors ? '發布失敗，待重試' : '待發布', note: errors, ready: true };\n}\n\n// ---------- Meta API ----------\nfunction callApi(config, method, apiPath, params, photo) {\n\tconst boundary = `----social${Date.now()}${Math.random().toString(16).slice(2)}`;\n\tconst chunks = [];\n\tlet query = '';\n\n\tif (method === 'GET') {\n\t\tquery = '?' + Object.entries(params).map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join('&');\n\t} else {\n\t\tfor (const [key, value] of Object.entries(params)) {\n\t\t\tchunks.push(Buffer.from(`--${boundary}\\r\\nContent-Disposition: form-data; name=\"${key}\"\\r\\n\\r\\n${value}\\r\\n`));\n\t\t}\n\t\tif (photo) {\n\t\t\tchunks.push(Buffer.from(`--${boundary}\\r\\nContent-Disposition: form-data; name=\"source\"; filename=\"photo.jpg\"\\r\\nContent-Type: image/jpeg\\r\\n\\r\\n`));\n\t\t\tchunks.push(photo, Buffer.from('\\r\\n'));\n\t\t}\n\t\tchunks.push(Buffer.from(`--${boundary}--\\r\\n`));\n\t}\n\tconst body = Buffer.concat(chunks);\n\tconst headers = { Authorization: `Bearer ${config.token}` };\n\tif (method !== 'GET') {\n\t\theaders['Content-Type'] = `multipart/form-data; boundary=${boundary}`;\n\t\theaders['Content-Length'] = body.length;\n\t}\n\n\treturn new Promise((resolve, reject) => {\n\t\t// uncertain：伺服器可能已處理，只是沒收到明確結果\n\t\tconst fail = (message, uncertain) => reject(Object.assign(new Error(message), { uncertain }));\n\t\tconst request = https.request({\n\t\t\thostname: 'graph.facebook.com',\n\t\t\tpath: `/${config.version}/${apiPath}${query}`,\n\t\t\tmethod,\n\t\t\theaders,\n\t\t\ttimeout: 60 * 1000,\n\t\t}, (response) => {\n\t\t\tconst received = [];\n\t\t\tresponse.on('data', (chunk) => received.push(chunk));\n\t\t\tresponse.on('error', (error) => fail(`連線中斷：${error.message}`, true));\n\t\t\tresponse.on('end', () => {\n\t\t\t\tlet data;\n\t\t\t\ttry {\n\t\t\t\t\tdata = JSON.parse(Buffer.concat(received).toString('utf8'));\n\t\t\t\t} catch (error) {\n\t\t\t\t\tfail(`Meta 回應無法解析（HTTP ${response.statusCode}）`, true);\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tif (data.error || response.statusCode >= 400) {\n\t\t\t\t\tconst info = data.error || {};\n\t\t\t\t\tconst uncertain = response.statusCode >= 500 || info.code === 1 || info.code === 2;\n\t\t\t\t\tconst message = info.error_user_msg || info.message || '未知錯誤';\n\t\t\t\t\tfail(`${message}（代碼 ${info.code || response.statusCode}）`, uncertain);\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tif (method === 'POST' && !data.id) {\n\t\t\t\t\tfail('Meta 回應成功但沒有提供 ID', true);\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tresolve(data);\n\t\t\t});\n\t\t});\n\t\trequest.on('timeout', () => request.destroy(new Error('連線逾時')));\n\t\trequest.on('error', (error) => fail(`連線失敗：${error.message}`, true));\n\t\trequest.end(body);\n\t});\n}\n\nfunction wait(milliseconds) {\n\treturn new Promise((resolve) => setTimeout(resolve, milliseconds));\n}\n\nasync function waitForContainer(config, id) {\n\tfor (let count = 0; count < 20; count++) {\n\t\tconst data = await callApi(config, 'GET', id, { fields: 'status_code,status' });\n\t\tif (data.status_code === 'FINISHED') {\n\t\t\treturn;\n\t\t}\n\t\tif (data.status_code === 'ERROR' || data.status_code === 'EXPIRED') {\n\t\t\tthrow new Error(`IG 無法處理照片：${data.status || data.status_code}`);\n\t\t}\n\t\tawait wait(3000);\n\t}\n\tthrow new Error('IG 處理照片逾時');\n}\n\nasync function uploadPhotos(config, post) {\n\tconst ids = [];\n\tfor (const photo of post.photos) {\n\t\tconst { content } = readPhoto(path.join(post.dir, photo));\n\t\tconst data = await callApi(config, 'POST', `${config.pageId}/photos`, { published: 'false' }, content);\n\t\tids.push(data.id);\n\t}\n\treturn ids;\n}\n\nasync function createIgContainer(config, post) {\n\tconst urls = [];\n\tfor (const id of post.status.photoIds) {\n\t\tconst data = await callApi(config, 'GET', id, { fields: 'images' });\n\t\tconst largest = [...data.images].sort((a, b) => b.width - a.width)[0];\n\t\turls.push(largest.source);\n\t}\n\tif (urls.length === 1) {\n\t\tconst data = await callApi(config, 'POST', `${config.igId}/media`, { image_url: urls[0], caption: post.caption });\n\t\tawait waitForContainer(config, data.id);\n\t\treturn data.id;\n\t}\n\tconst children = [];\n\tfor (const url of urls) {\n\t\tconst data = await callApi(config, 'POST', `${config.igId}/media`, { image_url: url, is_carousel_item: 'true' });\n\t\tawait waitForContainer(config, data.id);\n\t\tchildren.push(data.id);\n\t}\n\tconst parent = await callApi(config, 'POST', `${config.igId}/media`, {\n\t\tmedia_type: 'CAROUSEL',\n\t\tchildren: children.join(','),\n\t\tcaption: post.caption,\n\t});\n\tawait waitForContainer(config, parent.id);\n\treturn parent.id;\n}\n\n// 先記錄「發布中」再送出；若中途當機或結果不明，會停在發布中，等人工確認，不會自動重發\nasync function publishTo(post, platform, send) {\n\tpost.status[platform] = { state: 'publishing', at: formatTime(Date.now()) };\n\tsaveStatus(post);\n\tlet id;\n\ttry {\n\t\tid = (await send()).id;\n\t} catch (error) {\n\t\tpost.status[platform].state = error.uncertain ? 'publishing' : 'failed';\n\t\tpost.status[platform].error = error.message;\n\t\tsaveStatus(post);\n\t\treturn;\n\t}\n\tpost.status[platform] = { state: 'done', id, at: formatTime(Date.now()) };\n\tsaveStatus(post);\n}\n\nasync function addLink(config, post, platform, field) {\n\tconst target = post.status[platform];\n\tif (target.state !== 'done' || target.link) {\n\t\treturn;\n\t}\n\ttry {\n\t\ttarget.link = (await callApi(config, 'GET', target.id, { fields: field }))[field];\n\t\tsaveStatus(post);\n\t} catch (error) {\n\t\t// 拿不到連結不影響發布結果\n\t}\n}\n\nasync function publish(config, post, weekKey) {\n\tconst { status } = post;\n\tstatus.attempts = (status.attempts || 0) + 1;\n\tstatus.week = weekKey;\n\tsaveStatus(post);\n\n\tlet containerId;\n\ttry {\n\t\t// FB 已發出時沿用已上傳的照片，否則重新上傳，避免使用過期的暫存照片\n\t\tif (status.fb.state !== 'done') {\n\t\t\tstatus.photoIds = await uploadPhotos(config, post);\n\t\t\tsaveStatus(post);\n\t\t}\n\t\t// 先讓 IG 檢查照片，通過後兩邊才開始發布\n\t\tif (status.ig.state !== 'done') {\n\t\t\tcontainerId = await createIgContainer(config, post);\n\t\t}\n\t} catch (error) {\n\t\tconst platform = status.ig.state === 'done' ? 'fb' : 'ig';\n\t\tstatus[platform] = { state: 'failed', error: `準備照片失敗，尚未發布：${error.message}` };\n\t\tsaveStatus(post);\n\t\treturn;\n\t}\n\n\tif (status.fb.state !== 'done') {\n\t\tconst params = { message: post.caption };\n\t\tstatus.photoIds.forEach((id, index) => {\n\t\t\tparams[`attached_media[${index}]`] = JSON.stringify({ media_fbid: id });\n\t\t});\n\t\tawait publishTo(post, 'fb', () => callApi(config, 'POST', `${config.pageId}/feed`, params));\n\t}\n\tif (status.ig.state !== 'done') {\n\t\tawait publishTo(post, 'ig', () => callApi(config, 'POST', `${config.igId}/media_publish`, { creation_id: containerId }));\n\t}\n\tif ([status.fb.state, status.ig.state].includes('done')) {\n\t\twriteFileSafely(path.join(post.dir, 'published.txt'), post.caption);\n\t}\n\tawait addLink(config, post, 'fb', 'permalink_url');\n\tawait addLink(config, post, 'ig', 'permalink');\n}\n\n// ---------- 主流程 ----------\nfunction moveFinished(weekKey, now) {\n\tconst notes = [];\n\tfor (const post of listPosts(ROOT).filter((item) => classify(item, weekKey, now).finished)) {\n\t\tlet target = path.join(DONE_DIR, post.name);\n\t\tif (fs.existsSync(target)) {\n\t\t\ttarget = `${target}-${now}`;\n\t\t}\n\t\ttry {\n\t\t\tfs.mkdirSync(DONE_DIR, { recursive: true });\n\t\t\tfs.renameSync(post.dir, target);\n\t\t} catch (error) {\n\t\t\tnotes.push(`「${post.name}」已發布，但資料夾暫時無法移動，下次再試`);\n\t\t}\n\t}\n\treturn notes;\n}\n\nasync function run(config, now) {\n\tconst week = getWeek(now, config);\n\tconst notes = config.dryRun ? [] : moveFinished(week.key, now);\n\tconst posts = listPosts(ROOT);\n\tconst thisWeek = [...posts, ...listPosts(DONE_DIR)].filter((post) => post.status.week === week.key);\n\tconst ready = posts.filter((post) => classify(post, week.key, now).ready);\n\tconst post = thisWeek.length ? ready.find((item) => thisWeek.includes(item)) : ready[0];\n\n\tif (!post) {\n\t\tnotes.push(thisWeek.length ? '本週的貼文已處理，沒有需要補發的項目' : '沒有可發布的素材');\n\t\treturn { notes, week };\n\t}\n\tif (config.dryRun) {\n\t\tnotes.push(`【試跑】${week.isDue ? '現在會發布' : '發布時間未到，下一篇是'}「${post.name}」`);\n\t\treturn { notes, week, preview: { 照片: post.photos, 文案: post.caption } };\n\t}\n\tif (!week.isDue) {\n\t\tnotes.push(`發布時間未到，下一篇是「${post.name}」`);\n\t\treturn { notes, week };\n\t}\n\tawait publish(config, post, week.key);\n\tconst result = classify(post, week.key, now);\n\tnotes.push(`「${post.name}」${result.label}${result.note ? `：${result.note}` : ''}`);\n\tnotes.push(...moveFinished(week.key, now));\n\treturn { notes, week };\n}\n\nfunction buildOverview(weekKey, now) {\n\tconst rows = [...listPosts(ROOT), ...listPosts(DONE_DIR)].map((post) => {\n\t\tconst result = classify(post, weekKey, now);\n\t\tconst { fb, ig } = post.status;\n\t\treturn {\n\t\t\t資料夾名稱: post.name,\n\t\t\t文案: post.caption,\n\t\t\t照片數: post.photos.length,\n\t\t\t狀態: result.label,\n\t\t\t說明: result.note,\n\t\t\t發布時間: ig.state === 'done' ? ig.at : fb.state === 'done' ? fb.at : '',\n\t\t\tFB連結: fb.link || '',\n\t\t\tIG連結: ig.link || '',\n\t\t};\n\t});\n\trows.sort((a, b) => a.資料夾名稱.localeCompare(b.資料夾名稱, 'zh-Hant', { numeric: true }));\n\treturn rows.length ? rows : [{ 資料夾名稱: '（目前沒有素材）' }];\n}\n\nfunction acquireLock(now) {\n\tif (fs.existsSync(LOCK_FILE)) {\n\t\tconst lockedAt = Number(readText(LOCK_FILE)) || fs.statSync(LOCK_FILE).mtimeMs;\n\t\tif (now - lockedAt > LOCK_EXPIRE) {\n\t\t\tfs.unlinkSync(LOCK_FILE);\n\t\t}\n\t}\n\ttry {\n\t\tfs.writeFileSync(LOCK_FILE, String(now), { flag: 'wx' });\n\t\treturn true;\n\t} catch (error) {\n\t\tif (error.code === 'EEXIST') {\n\t\t\treturn false;\n\t\t}\n\t\tthrow error;\n\t}\n}\n\nconst config = readConfig();\nconst now = Date.now();\nif (!fs.existsSync(ROOT)) {\n\tthrow new Error('找不到 materials 資料夾，請確認 docker-compose.yml 的掛載設定');\n}\nif (!acquireLock(now)) {\n\treturn [{ json: { 結果: ['另一次檢查正在執行，本次略過'], updateOverview: false, rows: [] } }];\n}\ntry {\n\tconst { notes, week, preview } = await run(config, now);\n\tconst rows = buildOverview(week.key, now);\n\tconst snapshot = JSON.stringify(rows);\n\tconst isSame = fs.existsSync(OVERVIEW_FILE) && fs.existsSync(CACHE_FILE) && readText(CACHE_FILE) === snapshot;\n\treturn [{\n\t\tjson: {\n\t\t\t模式: config.dryRun ? '試跑' : '正式發布',\n\t\t\t本週: week.key,\n\t\t\t結果: notes,\n\t\t\t預覽: preview || null,\n\t\t\tupdateOverview: !isSame,\n\t\t\trows,\n\t\t},\n\t}];\n} finally {\n\tfs.unlinkSync(LOCK_FILE);\n}"
+			}
+		},
+		{
+			"id": "b2",
+			"name": "總覽有變動才繼續",
+			"type": "n8n-nodes-base.code",
+			"typeVersion": 2,
+			"position": [
+				520,
+				200
+			],
+			"parameters": {
+				"mode": "runOnceForAllItems",
+				"language": "javaScript",
+				"jsCode": "// 內容沒有變動時不輸出資料，後面的 Excel 步驟就不會執行\nconst { updateOverview, rows } = $input.first().json;\nreturn updateOverview ? rows.map((row) => ({ json: row })) : [];"
+			}
+		},
+		{
+			"id": "b3",
+			"name": "轉成 Excel",
+			"type": "n8n-nodes-base.convertToFile",
+			"typeVersion": 1.1,
+			"position": [
+				780,
+				200
+			],
+			"parameters": {
+				"operation": "xlsx",
+				"binaryPropertyName": "data",
+				"options": {
+					"fileName": "總覽.xlsx",
+					"sheetName": "總覽"
+				}
+			}
+		},
+		{
+			"id": "b4",
+			"name": "寫入總覽",
+			"type": "n8n-nodes-base.readWriteFile",
+			"typeVersion": 1,
+			"position": [
+				1040,
+				200
+			],
+			"parameters": {
+				"operation": "write",
+				"fileName": "/files/materials/總覽.xlsx",
+				"dataPropertyName": "data",
+				"options": {}
+			},
+			"onError": "continueRegularOutput"
+		},
+		{
+			"id": "b5",
+			"name": "記住總覽內容",
+			"type": "n8n-nodes-base.code",
+			"typeVersion": 2,
+			"position": [
+				1300,
+				200
+			],
+			"parameters": {
+				"mode": "runOnceForAllItems",
+				"language": "javaScript",
+				"jsCode": "// Excel 寫入成功才記住這次的內容；若檔案正開著而寫入失敗，下次檢查會再試\nconst fs = require('fs');\n\nif ($input.first().json.error) {\n\treturn [{ json: { 總覽: '總覽.xlsx 無法寫入（可能正開著），下次檢查再更新' } }];\n}\nconst { rows } = $('檢查並發布').first().json;\nfs.writeFileSync('/files/materials/.overview-cache.json', JSON.stringify(rows), 'utf8');\nreturn [{ json: { 總覽: '總覽.xlsx 已更新' } }];"
+			}
+		}
+	],
+	"connections": {
+		"每小時檢查": {
+			"main": [
+				[
+					{
+						"node": "檢查並發布",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"n8n 啟動時檢查": {
+			"main": [
+				[
+					{
+						"node": "檢查並發布",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"手動執行": {
+			"main": [
+				[
+					{
+						"node": "檢查並發布",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"檢查並發布": {
+			"main": [
+				[
+					{
+						"node": "總覽有變動才繼續",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"總覽有變動才繼續": {
+			"main": [
+				[
+					{
+						"node": "轉成 Excel",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"轉成 Excel": {
+			"main": [
+				[
+					{
+						"node": "寫入總覽",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"寫入總覽": {
+			"main": [
+				[
+					{
+						"node": "記住總覽內容",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		}
+	},
+	"settings": {
+		"executionOrder": "v1",
+		"timezone": "Asia/Taipei"
+	},
+	"active": false
+}
