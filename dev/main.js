@@ -1,15 +1,22 @@
-// 檢查素材 → 安排日期並建立送審副本 → 發布已通過且到期的貼文 → 產生總覽資料
+// 這份程式用在兩個節點，由 dev/build.js 改寫下面的 STEP：
+// 「檢查並發布」（publish）：檢查素材 → 安排日期 → 發布已通過且到期的貼文 → 列出要轉檔的照片
+// 「完成送審」（submit）：檢查轉好的照片 → 建立送審副本 → 產生總覽資料
+// 轉檔在兩個節點中間，不占用 .lock，也不會拖延或擋住發布。
 // 沒有通過審核的內容一律不發布；發布時只使用通過審核的副本。
 // 狀態存在各貼文資料夾的 status.json；寫入順序的重點是「寧可停下來問人，也不重複發文」。
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
 
+const STEP = 'publish';
+
 const ROOT = '/files/materials';
 const DONE_DIR = path.join(ROOT, '已發布');
 const LOCK_FILE = path.join(ROOT, '.lock');
 const CACHE_FILE = path.join(ROOT, '.overview-cache.json');
 const OVERVIEW_FILE = path.join(ROOT, '總覽.xlsx');
+const CONVERT_DIR = path.join(ROOT, '.convert'); // 轉檔用的暫存資料夾，每次執行一個子資料夾
+const CONVERT_LOG = path.join(ROOT, '.convert-log.json'); // 轉檔失敗或中斷的紀錄
 
 const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
@@ -19,7 +26,15 @@ const CHECK_INTERVAL = 60 * MINUTE; // 和流程的「每小時檢查」一致
 const LOCK_EXPIRE = 20 * MINUTE;
 const MAX_ATTEMPTS = 5;
 const MAX_PHOTOS = 10;
-const MAX_PHOTO_SIZE = 8 * 1024 * 1024;
+const MAX_COPY_SIZE = 8 * 1024 * 1024; // IG 上限
+const MAX_SOURCE_SIZE = 50 * 1024 * 1024;
+const MAX_PIXELS = 100 * 1000 * 1000; // 避免轉檔時用光記憶體
+const MAX_SIDE = 2048;
+const MIN_RATIO = 4 / 5; // IG 允許的長寬比（寬÷高）
+const MAX_RATIO = 1.91;
+const MAX_BATCH = 30; // 一次轉檔的照片數，其餘的下次檢查再轉
+const MAX_CONVERT_TRIES = 3;
+const CONVERT_EXPIRE = 60 * MINUTE;
 const MAX_CAPTION = 2200;
 const MAX_HASHTAGS = 30;
 const BATCH_DAY = 20; // 每月 20 日起安排下個月的貼文
@@ -100,10 +115,156 @@ function saveStatus(post) {
 	writeFileSafely(path.join(post.dir, 'status.json'), JSON.stringify(post.status, null, '\t'));
 }
 
-function readPhoto(file) {
+function readJson(file, fallback) {
+	try {
+		return JSON.parse(readText(file)) || fallback;
+	} catch (error) {
+		return fallback;
+	}
+}
+
+// Code 節點沒有 crypto 模組，所以自行計算 SHA-256，用來發現原檔或副本被改過
+const SHA_CONSTANTS = [];
+const SHA_START = [];
+for (let number = 2; SHA_CONSTANTS.length < 64; number++) {
+	let isPrime = true;
+	for (let divisor = 2; divisor * divisor <= number; divisor++) {
+		isPrime = isPrime && number % divisor !== 0;
+	}
+	if (isPrime) {
+		const fraction = (value) => Math.floor((value - Math.floor(value)) * 2 ** 32) | 0;
+		if (SHA_START.length < 8) {
+			SHA_START.push(fraction(Math.sqrt(number)));
+		}
+		SHA_CONSTANTS.push(fraction(Math.cbrt(number)));
+	}
+}
+
+function sha256(content) {
+	const state = Int32Array.from(SHA_START);
+	const constants = Int32Array.from(SHA_CONSTANTS);
+	const words = new Int32Array(64);
+	const fullLength = content.length - (content.length % 64);
+	const rest = content.length - fullLength;
+	const tail = Buffer.alloc(rest < 56 ? 64 : 128);
+	content.copy(tail, 0, fullLength);
+	tail[rest] = 0x80;
+	tail.writeUInt32BE(Math.floor(content.length / 2 ** 29), tail.length - 8);
+	tail.writeUInt32BE((content.length * 8) >>> 0, tail.length - 4);
+
+	for (const part of [content.subarray(0, fullLength), tail]) {
+		for (let offset = 0; offset < part.length; offset += 64) {
+			for (let i = 0; i < 16; i++) {
+				const at = offset + i * 4;
+				words[i] = (part[at] << 24) | (part[at + 1] << 16) | (part[at + 2] << 8) | part[at + 3];
+			}
+			for (let i = 16; i < 64; i++) {
+				const x = words[i - 15];
+				const y = words[i - 2];
+				const s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3);
+				const s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10);
+				words[i] = (words[i - 16] + s0 + words[i - 7] + s1) | 0;
+			}
+			let [a, b, c, d, e, f, g, h] = state;
+			for (let i = 0; i < 64; i++) {
+				const s1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+				const t1 = (h + s1 + ((e & f) ^ (~e & g)) + constants[i] + words[i]) | 0;
+				const s0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+				const t2 = (s0 + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+				h = g;
+				g = f;
+				f = e;
+				e = (d + t1) | 0;
+				d = c;
+				c = b;
+				b = a;
+				a = (t1 + t2) | 0;
+			}
+			[a, b, c, d, e, f, g, h].forEach((value, i) => {
+				state[i] = (state[i] + value) | 0;
+			});
+		}
+	}
+	return [...state].map((value) => (value >>> 0).toString(16).padStart(8, '0')).join('');
+}
+
+// ---------- 照片（parseJpeg 在 dev/jpeg.js，產生流程時會一起放進來） ----------
+// 依內容判斷格式，不看副檔名（例如副檔名是 .jpg、內容是 HEIC）
+function detectType(content) {
+	if (content.length > 3 && content[0] === 0xff && content[1] === 0xd8 && content[2] === 0xff) {
+		return 'jpg';
+	}
+	if (content.length > 33 && content.toString('latin1', 0, 8) === '\x89PNG\r\n\x1a\n') {
+		return 'png';
+	}
+	if (content.length > 16 && content.toString('latin1', 4, 8) === 'ftyp') {
+		// 第 8～11 位元組是主要格式，12～15 是版本號，16 之後是相容格式
+		const end = Math.min(content.readUInt32BE(0), 200);
+		const brands = (content.toString('latin1', 8, 12) + content.toString('latin1', 16, end)).match(/.{4}/gs) || [];
+		return brands.some((brand) => ['heic', 'heix', 'heim', 'heis'].includes(brand)) && !brands.includes('avif') ? 'heic' : '';
+	}
+	return '';
+}
+
+// HEIC 的尺寸記錄在 ispe；一個檔案會有多筆（拼接用的小圖、縮圖），取最大的
+function countHeicPixels(content) {
+	let pixels = 0;
+	for (let at = content.indexOf('ispe'); at >= 0 && at + 16 <= content.length; at = content.indexOf('ispe', at + 4)) {
+		if (content.readUInt32BE(at - 4) === 20 && content.readUInt32BE(at + 4) === 0) {
+			pixels = Math.max(pixels, content.readUInt32BE(at + 8) * content.readUInt32BE(at + 12));
+		}
+	}
+	return pixels;
+}
+
+function findPhotoProblem(file) {
+	if (fs.statSync(file).size > MAX_SOURCE_SIZE) {
+		return '超過 50MB，請先縮小';
+	}
 	const content = fs.readFileSync(file);
-	const isJpeg = content.length > 3 && content[0] === 0xff && content[1] === 0xd8 && content[2] === 0xff;
-	return { content, isJpeg };
+	const type = detectType(content);
+	if (!type) {
+		return '的內容不是 JPG、PNG 或 HEIC，請重新轉檔';
+	}
+	let pixels = 0;
+	if (type === 'jpg') {
+		const info = parseJpeg(content);
+		if (!info) {
+			return '不完整或已損壞，請重新複製或換一張';
+		}
+		if (![1, 3].includes(info.components)) {
+			return '是印刷用的 CMYK 色彩，轉檔後顏色會不準，請另存成 RGB';
+		}
+		pixels = info.width * info.height;
+	} else if (type === 'png') {
+		pixels = content.readUInt32BE(16) * content.readUInt32BE(20);
+	} else {
+		pixels = countHeicPixels(content);
+	}
+	return pixels > MAX_PIXELS ? '超過 1 億像素，請先縮小' : '';
+}
+
+// 檢查轉好的 JPG，並只留下顯示照片需要的資料；GPS 等拍攝資訊一律移除
+// profile 是原照片的色彩描述檔：轉檔方塊會把它換成 sRGB 但不換算顏色，要放回原本的顏色才正確
+function finishPhoto(content, profile) {
+	const info = parseJpeg(content);
+	if (!info || info.components !== 3) {
+		return null;
+	}
+	const ratio = info.width / info.height;
+	if (Math.max(info.width, info.height) > MAX_SIDE || ratio < MIN_RATIO || ratio > MAX_RATIO) {
+		return null;
+	}
+	const isMetadata = (marker) => (marker >= 0xe1 && marker <= 0xef && marker !== 0xee) || marker === 0xfe;
+	const keepOwnProfile = ({ marker }) => !profile && marker === 0xe2;
+	const parts = info.segments
+		.filter((segment) => !isMetadata(segment.marker) || keepOwnProfile(segment))
+		.map(({ start, end }) => content.subarray(start, end));
+	// JFIF（E0）必須是第一段，描述檔放在它後面
+	const isJfifFirst = info.segments[0].marker === 0xe0;
+	parts.splice(isJfifFirst ? 1 : 0, 0, profile || Buffer.alloc(0));
+	const result = Buffer.concat([content.subarray(0, 2), ...parts, content.subarray(info.scanAt, info.end)]);
+	return result.length <= MAX_COPY_SIZE ? { content: result, ratio } : null;
 }
 
 function isValidSchedule({ kind, date, week }) {
@@ -133,6 +294,9 @@ function isValidStatus(status) {
 		&& isValidSchedule(schedule)
 		&& Boolean(review) && Number.isInteger(review.version) && review.version > 0;
 }
+
+// 不轉檔但要提醒的照片和影片格式
+const UNSUPPORTED = /\.(jfif|jpe|jp2|jxl|mpo|avif|heics|webp|gif|bmp|tiff?|svg|ico|psd|ai|eps|raw|dng|cr[23]|nef|arw|raf|orf|rw2|mp4|m4v|mov|avi|mkv|webm|wmv|3gp)$/i;
 
 function newPost(name, dir) {
 	return {
@@ -223,9 +387,9 @@ function loadPost(name, dir) {
 		post.caption = readText(path.join(dir, captionFile)).trim();
 	}
 	post.photos = files
-		.filter((file) => /\.jpe?g$/i.test(file) && !file.startsWith('.'))
+		.filter((file) => /\.(jpe?g|png|heic|heif)$/i.test(file) && !file.startsWith('.'))
 		.sort((a, b) => a.localeCompare(b, 'zh-Hant', { numeric: true }));
-	post.unsupported = files.filter((file) => /\.(png|heic|heif|webp|gif|bmp|tiff?|mp4|mov)$/i.test(file));
+	post.unsupported = files.filter((file) => UNSUPPORTED.test(file) && !file.startsWith('.'));
 
 	post.tag = readTag(name);
 	post.hasNote = files.includes('note.txt');
@@ -271,21 +435,24 @@ function findProblem(post) {
 		return `hashtag 超過 ${MAX_HASHTAGS} 個`;
 	}
 	if (post.unsupported.length) {
-		return `不支援的檔案：${post.unsupported.join('、')}，照片請轉成 JPG`;
+		return `不支援的檔案：${post.unsupported.join('、')}，照片請轉成 JPG、PNG 或 HEIC，或移出資料夾`;
 	}
 	if (!post.photos.length) {
-		return '沒有 JPG 照片';
+		return '沒有照片（支援 JPG、PNG、HEIC）';
 	}
 	if (post.photos.length > MAX_PHOTOS) {
 		return `照片 ${post.photos.length} 張，超過上限 ${MAX_PHOTOS} 張`;
 	}
+	// 手機或轉檔軟體常留下同名的 HEIC 和 JPG，直接發布會出現兩張一樣的照片
+	const baseName = (photo) => photo.replace(/\.[^.]+$/, '').toLowerCase();
+	const twin = post.photos.find((photo, index) => post.photos.some((other, at) => at < index && baseName(other) === baseName(photo)));
+	if (twin) {
+		return `${post.photos.filter((photo) => baseName(photo) === baseName(twin)).join('、')} 可能是同一張照片，請只留一張或改檔名`;
+	}
 	for (const photo of post.photos) {
-		const file = path.join(post.dir, photo);
-		if (fs.statSync(file).size > MAX_PHOTO_SIZE) {
-			return `${photo} 超過 8MB，請先縮小`;
-		}
-		if (!readPhoto(file).isJpeg) {
-			return `${photo} 不是真正的 JPG，請重新轉檔`;
+		const problem = findPhotoProblem(path.join(post.dir, photo));
+		if (problem) {
+			return `${photo} ${problem}`;
 		}
 	}
 	if (post.tag.kind === 'fixed' && post.expiresAt < toTime(post.tag.date, config.minutes)) {
@@ -314,18 +481,31 @@ function removeCopy(dir) {
 	fs.rmdirSync(dir);
 }
 
-function isSameAsCopy(post) {
-	if (!post.status.review || !fs.existsSync(copyDirOf(post))) {
-		return false;
+// 讀取副本並核對內容；缺檔、多檔或內容不同時回傳 null
+function readCopy(post) {
+	const dir = copyDirOf(post);
+	const { copy } = post.status.review;
+	if (!copy || !fs.existsSync(dir)) {
+		return null;
 	}
+	const names = Object.keys(copy).sort();
+	if (names.join('\n') !== fs.readdirSync(dir).sort().join('\n')) {
+		return null;
+	}
+	const files = new Map(names.map((name) => [name, fs.readFileSync(path.join(dir, name))]));
+	return names.every((name) => sha256(files.get(name)) === copy[name]) ? files : null;
+}
+
+function isSameSource(post, hashes) {
 	const names = sourceFiles(post);
-	if ([...names].sort().join('\n') !== fs.readdirSync(copyDirOf(post)).sort().join('\n')) {
-		return false;
-	}
-	return names.every((name) => {
-		const source = fs.readFileSync(path.join(post.dir, name));
-		return source.equals(fs.readFileSync(path.join(copyDirOf(post), name)));
-	});
+	return Boolean(hashes)
+		&& [...names].sort().join('\n') === Object.keys(hashes).sort().join('\n')
+		&& names.every((name) => sha256(fs.readFileSync(path.join(post.dir, name))) === hashes[name]);
+}
+
+// 照片轉檔後和原檔不同，所以分別核對送審時記下的原檔和副本雜湊值
+function isSameAsCopy(post) {
+	return Boolean(post.status.review) && isSameSource(post, post.status.review.source) && Boolean(readCopy(post));
 }
 
 function isSettling(post, now) {
@@ -350,6 +530,8 @@ function inspect(post, now) {
 		if (!post.unchanged && isSettling(post, now)) {
 			post.isSettling = true;
 			post.materialProblem = '剛更新，等檔案 5 分鐘沒有變動後再處理';
+		} else if (!post.unchanged) {
+			post.materialProblem = findConvertProblem(post, now);
 		}
 	} catch (error) {
 		post.unchanged = false;
@@ -440,11 +622,14 @@ function classify(post, now) {
 	if (now > post.expiresAt) {
 		return { label: '已過期', note: `已超過最晚發布時間 ${formatTime(post.expiresAt)}，不會發布` };
 	}
+	if (post.needsCopy) {
+		return { label: '待轉檔', note: post.copyNote || '照片還沒轉檔，下次檢查時處理' };
+	}
 	if (!post.unchanged) {
 		return { label: '排隊中', note: '還沒輪到，排定日期後送審' };
 	}
 	if (!isApproved(post)) {
-		return { label: '待審核', note: '' };
+		return { label: '待審核', note: post.copyNote || '' };
 	}
 	if (schedule.kind === 'rush' && !schedule.date) {
 		return { label: '排不進去', note: '最晚發布時間前沒有空檔，請自行發布，或延後最晚發布時間' };
@@ -482,7 +667,8 @@ function pickRushDate(post, others, now, config) {
 	return '';
 }
 
-function plan(posts, donePosts, now, config) {
+// converted：轉檔完成的內容（貼文路徑 → 原檔雜湊值和照片），只有「完成送審」才有
+function plan(posts, donePosts, now, config, converted = new Map()) {
 	const all = [...posts, ...donePosts];
 	const active = posts.filter((post) => !post.problem && !isStarted(post) && !isStopped(post));
 
@@ -524,7 +710,7 @@ function plan(posts, donePosts, now, config) {
 	for (const post of usable) {
 		const { schedule } = post.status;
 		if (!post.unchanged && (schedule.kind !== 'weekly' || schedule.week)) {
-			submit(post, now);
+			submit(post, now, converted.get(post.dir));
 		} else if (schedule.kind === 'rush' && !schedule.date && isApproved(post)) {
 			schedule.date = pickRushDate(post, all.filter((item) => item !== post), now, config);
 		}
@@ -533,11 +719,16 @@ function plan(posts, donePosts, now, config) {
 }
 
 // 建立新的送審版本；舊版本的通過紀錄隨之失效
-function submit(post, now) {
+function submit(post, now, result) {
 	const { status } = post;
+	post.needsCopy = true;
+	// 還沒轉檔，或轉檔期間原檔又被改過：不送審，留到下次
+	if (!result || !isSameSource(post, result.source)) {
+		return;
+	}
 	post.oldCopy = status.review ? copyDirOf(post) : '';
 	status.id = status.id || `${now.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-	status.review = { version: status.review ? status.review.version + 1 : 1, approved: null, submittedAt: formatTime(now) };
+	status.review = { version: status.review ? status.review.version + 1 : 1, approved: null, submittedAt: formatTime(now), source: result.source };
 	// 資料夾已存在時換下一個版本號，不清空來路不明的檔案
 	while (fs.existsSync(copyDirOf(post))) {
 		status.review.version += 1;
@@ -545,8 +736,32 @@ function submit(post, now) {
 	if (status.schedule.kind === 'rush') {
 		status.schedule.date = '';
 	}
-	post.needsCopy = true;
+	post.needsCopy = false;
+	post.result = result;
 	post.unchanged = true;
+}
+
+// 副本的照片依發布順序命名為 01.jpg、02.jpg……
+function writeCopy(post) {
+	const { review } = post.status;
+	const target = copyDirOf(post);
+	const files = sourceFiles(post)
+		.filter((name) => !post.photos.includes(name))
+		.map((name) => [name, fs.readFileSync(path.join(post.dir, name))]);
+	if (!files.every(([name, content]) => sha256(content) === review.source[name])) {
+		throw new Error('素材剛被修改，下次再處理');
+	}
+	post.result.photos.forEach((content, index) => files.push([`${String(index + 1).padStart(2, '0')}.jpg`, content]));
+	fs.mkdirSync(target);
+	post.newCopy = target;
+	review.copy = {};
+	for (const [name, content] of files) {
+		fs.writeFileSync(path.join(target, name), content);
+		review.copy[name] = sha256(content);
+	}
+	if (!readCopy(post)) {
+		throw new Error('送審副本寫入後的內容不正確');
+	}
 }
 
 // 先寫好副本再更新 status.json，中途當機時下次會重新送審
@@ -555,16 +770,18 @@ function savePlan(post) {
 		return;
 	}
 	try {
-		if (post.needsCopy) {
-			const target = copyDirOf(post);
-			fs.mkdirSync(target);
-			for (const name of sourceFiles(post)) {
-				fs.copyFileSync(path.join(post.dir, name), path.join(target, name));
-			}
+		if (post.result) {
+			writeCopy(post);
 		}
 		saveStatus(post);
 	} catch (error) {
+		try {
+			removeCopy(post.newCopy || '');
+		} catch (removeError) {
+			// 留下的半成品沒有記錄在 status.json，不會被使用
+		}
 		post.unchanged = false;
+		post.isSaveFailed = true;
 		post.materialProblem = `無法儲存送審資料：${error.message}`;
 		return;
 	}
@@ -575,6 +792,148 @@ function savePlan(post) {
 	} catch (error) {
 		// 舊副本刪不掉只會占空間，不影響發布
 	}
+}
+
+// ---------- 轉檔 ----------
+// 素材沒有變動就不重複轉檔，用檔名、大小和修改時間判斷
+function convertKey(post) {
+	const files = post.photos.map((photo) => {
+		const { size, mtimeMs } = fs.statSync(path.join(post.dir, photo));
+		return [photo, size, mtimeMs];
+	});
+	return JSON.stringify([post.name, files]);
+}
+
+// 紀錄保留一天，之後再試一次
+function readConvertLog(now) {
+	return Object.fromEntries(Object.entries(readJson(CONVERT_LOG, {}))
+		.filter(([, entry]) => entry && Math.abs(now - entry.at) < DAY));
+}
+
+function findConvertProblem(post, now) {
+	const entry = readConvertLog(now)[convertKey(post)];
+	if (!entry) {
+		return '';
+	}
+	if (entry.reason) {
+		return entry.reason;
+	}
+	return entry.tries >= MAX_CONVERT_TRIES ? `轉檔或儲存連續 ${entry.tries} 次沒有完成，可能是照片太大，或檔案正被其他程式使用` : '';
+}
+
+// 清掉當機留下的暫存檔；正在使用的不動
+function cleanConvertDir(now) {
+	for (const name of fs.existsSync(CONVERT_DIR) ? fs.readdirSync(CONVERT_DIR) : []) {
+		if (/^\d+-\w+$/.test(name) && Math.abs(now - Number(name.split('-')[0])) > CONVERT_EXPIRE) {
+			try {
+				removeCopy(path.join(CONVERT_DIR, name));
+			} catch (error) {
+				// 刪不掉只會占空間，不能因此擋住其他照片轉檔
+			}
+		}
+	}
+}
+
+// 把要轉檔的照片複製到暫存資料夾。轉檔只用這份，同時記下雜湊值，送審前再和原檔核對
+function prepareConvert(posts, now) {
+	cleanConvertDir(now);
+	const waiting = posts.filter((post) => post.needsCopy);
+	if (!waiting.length) {
+		return null;
+	}
+	const log = readConvertLog(now);
+	const triesOf = (post) => (log[convertKey(post)] || { tries: 0 }).tries;
+	// 上次中斷過的單獨轉，避免拖累其他貼文
+	const suspect = waiting.find((post) => triesOf(post) > 0);
+	const batch = [];
+	let count = 0;
+	for (const post of suspect ? [suspect] : waiting) {
+		if (count + post.photos.length <= MAX_BATCH) {
+			batch.push(post);
+			count += post.photos.length;
+		}
+	}
+
+	const dir = path.join(CONVERT_DIR, `${now}-${Math.random().toString(36).slice(2, 10)}`);
+	fs.mkdirSync(dir, { recursive: true });
+	const result = { dir, posts: [], photos: [] };
+	batch.forEach((post, postIndex) => {
+		const source = {};
+		const photos = [];
+		for (const name of sourceFiles(post)) {
+			const content = fs.readFileSync(path.join(post.dir, name));
+			source[name] = sha256(content);
+			if (post.photos.includes(name)) {
+				const id = `${postIndex}-${photos.length}`;
+				const input = path.join(dir, `${id}.${detectType(content)}`);
+				fs.writeFileSync(input, content);
+				photos.push({ id, name });
+				result.photos.push({ id, post: postIndex, input, output: path.join(dir, `${id}.out.jpg`) });
+			}
+		}
+		const key = convertKey(post);
+		log[key] = { at: now, tries: triesOf(post) + 1, reason: '' };
+		result.posts.push({ dir: post.dir, name: post.name, key, source, photos });
+	});
+	// 先記錄再轉檔，轉檔讓 n8n 當掉時才知道是哪一篇
+	writeFileSafely(CONVERT_LOG, JSON.stringify(log));
+	return result;
+}
+
+// 檢查轉檔結果。任何一張失敗，整篇都不送審
+function collectConverted(convert, profiles, now) {
+	const converted = new Map();
+	const notes = [];
+	if (!convert || !fs.existsSync(convert.dir)) {
+		return { converted, notes };
+	}
+	const log = readConvertLog(now);
+	for (const post of convert.posts) {
+		const photos = [];
+		let reason = '';
+		for (const { id, name } of post.photos) {
+			const file = path.join(convert.dir, `${id}.out.jpg`);
+			let photo = null;
+			try {
+				photo = finishPhoto(fs.readFileSync(file), profiles.get(file));
+			} catch (error) {
+				// 沒有檔案或無法讀取，由下方當成轉檔失敗
+			}
+			if (!photo) {
+				reason = `${name} 無法轉成 JPG，可能已損壞，請重新匯出或換一張（沒有修改的話，一天後會再試一次）`;
+				break;
+			}
+			photos.push(photo);
+		}
+		// IG 會依第一張的長寬比裁切其他張，所以同一篇必須一致
+		if (!reason && photos.some(({ ratio }) => Math.abs(ratio / photos[0].ratio - 1) > 0.02)) {
+			reason = '照片補白邊後長寬比不一致，請告訴維護的人';
+		}
+		if (reason) {
+			log[post.key] = { at: now, tries: 0, reason };
+			notes.push(`「${post.name}」轉檔失敗：${reason}`);
+		} else {
+			converted.set(post.dir, { key: post.key, entry: log[post.key], source: post.source, photos: photos.map(({ content }) => content) });
+			delete log[post.key];
+			notes.push(`「${post.name}」${photos.length} 張照片轉檔成功`);
+		}
+	}
+	writeFileSafely(CONVERT_LOG, JSON.stringify(log));
+	return { converted, notes };
+}
+
+// 轉檔成功但副本一直存不進去的，和中斷一樣計算次數，避免每次都排在前面，擋住其他貼文
+function logSaveFailures(posts, converted, now) {
+	const failed = posts.filter((post) => post.isSaveFailed && converted.has(post.dir));
+	if (!failed.length) {
+		return;
+	}
+	const log = readConvertLog(now);
+	for (const { dir } of failed) {
+		const { key, entry } = converted.get(dir);
+		log[key] = entry || { at: now, tries: 1, reason: '' };
+	}
+	writeFileSafely(CONVERT_LOG, JSON.stringify(log));
 }
 
 // ---------- Meta API ----------
@@ -738,13 +1097,16 @@ async function addLink(config, post, platform, field) {
 async function publish(config, post) {
 	const { status } = post;
 	// 先把通過審核的副本讀進記憶體再核對一次；上傳途中檔案被改也不會發出沒審核的內容
-	const caption = readText(path.join(copyDirOf(post), 'text.txt')).trim();
-	const contents = post.photos.map((photo) => readPhoto(path.join(copyDirOf(post), photo)).content);
-	if (!isSameAsCopy(post)) {
+	// 重新讀取資料夾，才能發現剛剛新增的照片或被撤回的通過紀錄
+	const latest = tryLoadPost(post.name, post.dir);
+	latest.unchanged = !latest.problem && isSameAsCopy(latest);
+	const copy = isApproved(latest) && latest.status.review.version === status.review.version ? readCopy(latest) : null;
+	if (!copy) {
 		post.unchanged = false;
 		return;
 	}
-	post.caption = caption;
+	const contents = [...copy.keys()].filter((name) => /^\d+\.jpg$/.test(name)).sort().map((name) => copy.get(name));
+	post.caption = copy.get('text.txt').toString('utf8').replace(/^\uFEFF/, '').trim();
 	status.attempts = (status.attempts || 0) + 1;
 	saveStatus(post);
 
@@ -848,8 +1210,20 @@ async function run(config, now) {
 	posts.forEach((post) => inspect(post, now));
 
 	const before = new Map(posts.map((post) => [post, JSON.stringify(post.status)]));
-	const missing = plan(posts, donePosts, now, config);
+	plan(posts, donePosts, now, config);
 	posts.filter((post) => JSON.stringify(post.status) !== before.get(post)).forEach(savePlan);
+	const finish = (extra) => {
+		// 試跑時每小時都會重轉同一批照片，所以只在手動執行時轉檔
+		if (config.dryRun && !isManual) {
+			return { notes, convert: null, ...extra };
+		}
+		try {
+			return { notes, convert: prepareConvert(posts, now), ...extra };
+		} catch (error) {
+			notes.push(`無法準備轉檔：${error.message}`);
+			return { notes, convert: null, ...extra };
+		}
+	};
 
 	const isDayUsed = (date) => [...posts, ...donePosts].some((post) => post.status.publishedOn === date && isStarted(post));
 	const listDue = () => posts
@@ -867,17 +1241,13 @@ async function run(config, now) {
 	const newPost = isDayUsed(today) || isReserved(posts, now, config) ? undefined : listDue()[0];
 	const post = isUrgent ? retries[0] : newPost || retries[0];
 
-	const waiting = posts.filter((item) => classify(item, now).label === '待審核');
-	if (waiting.length) {
-		notes.push(`待審核：${waiting.map((item) => `「${item.name}」`).join('、')}`);
-	}
 	if (!post) {
 		notes.push('目前沒有已通過且到期的貼文');
-		return { notes, posts, donePosts, missing };
+		return finish();
 	}
 	if (config.dryRun) {
 		notes.push(`【試跑】現在會發布「${post.name}」`);
-		return { notes, posts, donePosts, missing, preview: { 照片: post.photos, 文案: post.caption } };
+		return finish({ preview: { 照片: post.photos, 文案: post.caption } });
 	}
 	await publish(config, post);
 	const result = classify(post, now);
@@ -888,6 +1258,35 @@ async function run(config, now) {
 		postpone(listDue(), finishedAt, config);
 	}
 	notes.push(...moveFinished(now));
+	return finish();
+}
+
+// 轉檔後重新讀取素材和狀態，避免沿用轉檔前的舊資料
+function runSubmit(config, now, convert, profiles) {
+	const { converted, notes } = collectConverted(convert, profiles, now);
+	const posts = listPosts(ROOT);
+	const donePosts = listPosts(DONE_DIR);
+	markDuplicates(posts, donePosts);
+	posts.forEach((post) => inspect(post, now));
+
+	const before = new Map(posts.map((post) => [post, JSON.stringify(post.status)]));
+	const missing = plan(posts, donePosts, now, config, converted);
+	posts.filter((post) => JSON.stringify(post.status) !== before.get(post)).forEach(savePlan);
+	logSaveFailures(posts, converted, now);
+
+	if (config.dryRun) {
+		for (const post of posts) {
+			if (post.result) {
+				post.copyNote = '試跑：照片轉檔成功，正式模式才會建立送審副本';
+			} else if (!isManual) {
+				post.copyNote = '試跑時只有手動執行才會轉檔';
+			}
+		}
+	}
+	const waiting = posts.filter((post) => classify(post, now).label === '待審核');
+	if (waiting.length) {
+		notes.push(`待審核：${waiting.map((post) => `「${post.name}」`).join('、')}`);
+	}
 	return { notes, posts, donePosts, missing };
 }
 
@@ -964,25 +1363,47 @@ const now = Date.now();
 if (!fs.existsSync(ROOT)) {
 	throw new Error('找不到 materials 資料夾，請確認 docker-compose.yml 的掛載設定');
 }
+const isManual = $execution.mode === 'test';
+const isSubmit = STEP === 'submit';
+const previous = isSubmit ? $('檢查並發布').first().json : {};
+if (previous.skipped) {
+	return [{ json: { 結果: previous.結果, updateOverview: false, rows: [] } }];
+}
 if (!acquireLock(now)) {
-	return [{ json: { 結果: ['另一次檢查正在執行，本次略過'], updateOverview: false, rows: [] } }];
+	const notes = [...(previous.結果 || []), '另一次檢查正在執行，本次略過'];
+	return [{ json: { 結果: notes, skipped: true, updateOverview: false, rows: [] } }];
 }
 try {
-	const result = await run(config, now);
-	const { notes, preview } = result;
+	const mode = config.dryRun ? '試跑' : '正式發布';
+	if (!isSubmit) {
+		const { notes, preview, convert } = await run(config, now);
+		return [{ json: { 模式: mode, 結果: notes, 預覽: preview || null, convert } }];
+	}
+	// 沒有照片要轉檔時，輸入的是「檢查並發布」的結果，不會有 profile
+	const profiles = new Map($input.all()
+		.filter(({ json }) => json.output && json.profile)
+		.map(({ json }) => [json.output, Buffer.from(json.profile, 'base64')]));
+	const result = runSubmit(config, now, previous.convert, profiles);
 	const rows = buildOverview(result, now);
 	const snapshot = JSON.stringify(rows);
 	const isSame = fs.existsSync(OVERVIEW_FILE) && fs.existsSync(CACHE_FILE) && readText(CACHE_FILE) === snapshot;
 	return [{
 		json: {
-			模式: config.dryRun ? '試跑' : '正式發布',
+			模式: mode,
 			本週: mondayOf(toDate(now)),
-			結果: notes,
-			預覽: preview || null,
+			結果: [...previous.結果, ...result.notes],
+			預覽: previous.預覽,
 			updateOverview: !isSame,
 			rows,
 		},
 	}];
 } finally {
 	fs.unlinkSync(LOCK_FILE);
+	if (isSubmit && previous.convert) {
+		try {
+			removeCopy(previous.convert.dir);
+		} catch (error) {
+			// 刪不掉的暫存檔，一小時後的檢查會再清一次
+		}
+	}
 }
