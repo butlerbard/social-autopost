@@ -88,7 +88,7 @@ function describeDate(date) {
 	return `${month}/${day}（${weekday}）${time}`;
 }
 
-// 到發文時間仍未審核提醒一次；整週沒通過、素材被改、重複、過期、排不進去也各通知一次
+// 到發文時間仍未審核提醒一次；整週沒通過、素材被改、重複、過期也各通知一次
 function queueReviewNotices(posts, now) {
 	const items = [];
 	for (const post of posts) {
@@ -110,7 +110,7 @@ function queueReviewNotices(posts, now) {
 			continue;
 		}
 		const { label, note } = classify(post, now);
-		if (label === '已過期' || label === '排不進去') {
+		if (label === '已過期') {
 			items.push({ key: `${label}:${key}:${review ? review.version : 0}`, text: `「${post.name}」${label}：${note}` });
 		}
 		if (label === '待審核' && schedule && schedule.date && isDue(post, now, config)) {
@@ -298,9 +298,6 @@ function approvedText(post, now) {
 	if (schedule.kind === 'weekly' && schedule.week && now >= toTime(addDays(schedule.week, 7))) {
 		return '已通過。原本那一週已經過了，會排到之後的週次，日期可在總覽查看。';
 	}
-	if (schedule.kind === 'rush' && !schedule.date) {
-		return '已通過，會排到最近一個沒有其他貼文的日子，排定的日期可在總覽查看。';
-	}
 	if (!schedule.date) {
 		return '已通過，排到日期後就會發布，日期可在總覽查看。';
 	}
@@ -337,13 +334,9 @@ function changeDecision(post, chosen, state, now) {
 	const before = discord.decision || '';
 	const approved = decision === 'approve' ? review.version : null;
 	const replies = [];
-	let isDirty = isChanged || isHoldChanged || decision !== before || review.approved !== approved;
+	const isDirty = isChanged || isHoldChanged || decision !== before || review.approved !== approved;
 
 	review.approved = approved;
-	if (schedule.kind === 'rush' && decision !== 'approve' && schedule.date) {
-		schedule.date = ''; // 插隊的日期在通過後才排，撤回時讓出
-		isDirty = true;
-	}
 	if (decision !== before) {
 		if (decision === 'conflict') {
 			replies.push(`同時有 ${decisive.join(' ')}，我不確定要怎麼做，這篇先不發布。請只留一個圖示。`);
@@ -429,11 +422,7 @@ async function readReactions(call, config, post, now, state, fix) {
 			throw error;
 		}
 		// 送審訊息被刪除：沒有通過的證據，撤回並重新貼一次
-		const { review, schedule } = post.status;
-		review.approved = null;
-		if (schedule.kind === 'rush') {
-			schedule.date = '';
-		}
+		post.status.review.approved = null;
 		post.status.discord = { old: [...(discord.old || []), discord.messageId].slice(-20), lost: true };
 		saveStatus(post);
 		return;
@@ -486,9 +475,6 @@ function reviseCaption(post, text, now) {
 		const discord = status.discord || {};
 		status.review = review;
 		status.discord = { old: [...(discord.old || []), ...(discord.messageId ? [discord.messageId] : [])].slice(-20) };
-		if (status.schedule.kind === 'rush') {
-			status.schedule.date = ''; // 和一般重新送審一樣，通過後重新找日子
-		}
 		if (!readCopy(post)) {
 			throw new Error('送審副本寫入後的內容不正確');
 		}
@@ -705,12 +691,7 @@ function buildReview(post, copy, marker) {
 		files.push({ name, content });
 		size += content.length;
 	}
-	let when = '尚未排定，排到日期後在總覽顯示';
-	if (schedule.date) {
-		when = describeDate(schedule.date);
-	} else if (schedule.kind === 'rush') {
-		when = '插隊：通過後排到最近一個沒有其他貼文的日子';
-	}
+	const when = schedule.date ? describeDate(schedule.date) : '尚未排定，排到日期後在總覽顯示';
 	const lines = [
 		`📝 **送審：${post.name}**（第 ${review.version} 版）`,
 		`預定發布：${when}`,

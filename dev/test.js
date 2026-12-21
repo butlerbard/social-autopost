@@ -495,39 +495,6 @@ const tests = {
 		await exec('2026-12-28T12:30:00');
 		assert.equal(cnt(FEED), 1);
 	},
-	async '插隊：通過後排到最近沒有貼文的日子，不動原排程'() {
-		put('A');
-		put('B');
-		await ready(['A', 'B']);
-		await exec(MON);
-		put('[插隊] X');
-		await exec('2026-12-22T14:30:00');
-		assert.equal(st('[插隊] X').schedule.date, '');
-		approve('[插隊] X');
-		await exec('2026-12-22T15:30:00');
-		assert.equal(st('[插隊] X').schedule.date, '2026-12-23');
-		assert.equal(cnt(FEED), 1);
-		await exec('2026-12-23T12:30:00');
-		assert(isDone('[插隊] X'));
-		assert.equal(st('B').schedule.date, '2026-12-28');
-	},
-	async '插隊：避開已排好的日子，兩篇分兩天'() {
-		put('A');
-		put('[插隊] X');
-		put('[插隊] Y');
-		await ready(['A', '[插隊] X', '[插隊] Y'], '2026-12-21T08:30:00');
-		await exec('2026-12-21T09:30:00');
-		assert.equal(st('[插隊] X').schedule.date, '2026-12-22');
-		assert.equal(st('[插隊] Y').schedule.date, '2026-12-23');
-	},
-	async '插隊：過期前沒有空檔時不發並說明'() {
-		put('[插隊] X', { files: note('2026-12-22 18:00') });
-		await ready(['[插隊] X'], '2026-12-22T14:30:00');
-		const o = await exec('2026-12-22T15:30:00');
-		assert.equal(row(o, '[插隊] X').狀態, '排不進去');
-		await exec('2026-12-23T12:30:00');
-		assert.equal(calls.length, 0);
-	},
 	async '指定日期：同一週可以加發'() {
 		put('A');
 		put('[指定 2026-12-24] C');
@@ -538,6 +505,21 @@ const tests = {
 		await exec('2026-12-24T12:30:00');
 		assert.equal(cnt(FEED), 2);
 		assert(isDone('[指定 2026-12-24] C'));
+	},
+	async '指定日期：排程後才加入，不動已排好的貼文'() {
+		put('A');
+		put('B');
+		await ready(['A', 'B']);
+		await exec(MON);
+		const before = JSON.stringify(st('B').schedule);
+		put('[指定 2026-12-23] X');
+		await ready(['[指定 2026-12-23] X'], '2026-12-22T14:30:00');
+		await exec('2026-12-22T15:30:00');
+		assert.equal(JSON.stringify(st('B').schedule), before);
+		await exec('2026-12-23T12:30:00');
+		assert(isDone('[指定 2026-12-23] X'));
+		assert.equal(cnt(FEED), 2);
+		assert.equal(JSON.stringify(st('B').schedule), before);
 	},
 	async '指定日期撞到週一：指定的先發，每週那篇延到週二 12:30'() {
 		put('A');
@@ -593,7 +575,7 @@ const tests = {
 		assert.equal(cnt(FEED), 1);
 	},
 	async '標記寫錯時不發並說明'() {
-		const names = ['[指定 1-5] A', '[指定 2027-02-30] B', '[插隊][指定 2027-01-05] C'];
+		const names = ['[指定 1-5] A', '[指定 2027-02-30] B', '[指定 2027-01-05][指定 2027-01-06] C'];
 		names.forEach((name) => put(name));
 		const o = await exec(MON);
 		for (const name of names) assert.match(row(o, name).說明, /標記有誤/);
@@ -771,7 +753,7 @@ const tests = {
 		assert(isDone(B));
 	},
 	async '標記缺括號、note.txt 漏冒號時停下來'() {
-		const names = ['[指定 2027-01-05 A', '[插隊 B', '[插隊] [指定 2027-01-05 C'];
+		const names = ['[指定 2027-01-05 A', '【指定 2027-01-05 B', '[指定 2027-01-05] [指定 2027-01-06 C'];
 		names.forEach((name) => put(name));
 		put('D', { files: { 'note.txt': '類型 宣傳\n最晚發布時間 2026-12-20 18:00' } });
 		put('E', { files: { 'note.txt': '類型（宣傳／成果）：成果\n最晚發布時間（例如 2027-01-14 18:00）：\n重點：有冒號' } });
@@ -826,8 +808,8 @@ const tests = {
 		assert(isDone('[指定 2026-12-22] A'));
 	},
 	async '標記只有右括號也停下來，一般名稱不受影響'() {
-		const bad = ['指定 2027-01-05] A', '插隊] B'];
-		const good = ['指定席活動', '2027 [霧峰] 走讀', '不插隊運動'];
+		const bad = ['指定 2027-01-05] A', '指定 2027-01-05】 B'];
+		const good = ['指定席活動', '2027 [霧峰] 走讀', '不指定日期'];
 		[...bad, ...good].forEach((name) => put(name));
 		const o = await exec(MON);
 		for (const name of bad) assert.match(row(o, name).說明, /標記有誤/, name);
@@ -1853,21 +1835,6 @@ const tests = {
 		await dexec(MON);
 		assert.equal(calls.length, 0);
 		assert.equal(st('A').schedule.week, '2026-12-28');
-	},
-	async '插隊貼文換文案後，重新通過時重新找日子'() {
-		const name = '[插隊] X';
-		put(name);
-		await submitted('2026-12-21T08:30:00');
-		react(review(name), '✅');
-		await dexec('2026-12-21T09:30:00');
-		assert.equal(st(name).schedule.date, '2026-12-21');
-		say('全文：新的', review(name));
-		await dsync('2026-12-21T09:37:00');
-		assert.equal(st(name).schedule.date, '');
-		react(review(name), '✅');
-		await dexec('2026-12-22T14:30:00');
-		assert.equal(calls.length, 0);
-		assert.equal(st(name).schedule.date, '2026-12-23');
 	},
 	async '別的執行占用過期鎖時，不會刪掉別人的鎖'() {
 		put('A');

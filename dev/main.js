@@ -300,7 +300,7 @@ function isValidSchedule({ kind, date, week, skip }) {
 	if (kind === 'weekly') {
 		return date === '' ? week === '' : week === mondayOf(date);
 	}
-	return week === '' && (kind === 'rush' || date !== '');
+	return week === '' && date !== '';
 }
 
 function isValidStatus(status) {
@@ -316,7 +316,7 @@ function isValidStatus(status) {
 		return true; // 第一階段的舊格式：沒有通過紀錄，會重新送審
 	}
 	return Boolean(id) && typeof id === 'string'
-		&& Boolean(schedule) && ['weekly', 'rush', 'fixed'].includes(schedule.kind)
+		&& Boolean(schedule) && ['weekly', 'fixed'].includes(schedule.kind)
 		&& isValidSchedule(schedule)
 		&& Boolean(review) && Number.isInteger(review.version) && review.version > 0
 		&& (review.draft === undefined || (typeof review.draft === 'string' && DRAFT_NAME.test(review.draft)));
@@ -344,24 +344,20 @@ function newPost(name, dir) {
 	};
 }
 
-// 資料夾名稱的標記：[插隊] 或 [指定 2027-01-05]
+// 資料夾名稱的標記：[指定 2027-01-05]
 function readTag(name) {
-	const tags = [...name.matchAll(/[[［【]\s*(插隊|指定)([^\]］】]*)[\]］】]/g)];
+	const tags = [...name.matchAll(/[[［【]\s*指定([^\]］】]*)[\]］】]/g)];
 	// 只有一邊括號的也算標記，避免寫錯時被當成每週的貼文
-	const starts = name.match(/[[［【]\s*(插隊|指定)|(?<![[［【]\s*)(插隊|指定\s*[\d-]+)\s*[\]］】]/g) || [];
+	const starts = name.match(/[[［【]\s*指定|(?<![[［【]\s*)指定\s*[\d-]+\s*[\]］】]/g) || [];
 	if (!starts.length) {
 		return { tag: '', kind: 'weekly', date: '' };
 	}
 	const isSingle = starts.length === 1 && tags.length === 1;
-	const [, word, rest] = tags[0] || ['', '', ''];
-	const value = rest.trim();
-	if (isSingle && word === '插隊' && !value) {
-		return { tag: '插隊', kind: 'rush', date: '' };
-	}
-	if (isSingle && word === '指定' && isDate(value)) {
+	const value = tags[0] ? tags[0][1].trim() : '';
+	if (isSingle && isDate(value)) {
 		return { tag: `指定 ${value}`, kind: 'fixed', date: value };
 	}
-	return { tag: '', kind: 'weekly', date: '', problem: '資料夾名稱的標記有誤，請寫成 [插隊] 或 [指定 2027-01-05]，只能選一個' };
+	return { tag: '', kind: 'weekly', date: '', problem: '資料夾名稱的標記有誤，請寫成 [指定 2027-01-05]，只能有一個' };
 }
 
 // 從 note.txt 讀取類型和最晚發布時間，其他欄位由寫文案的步驟使用
@@ -687,9 +683,6 @@ function classify(post, now) {
 	if (!isApproved(post)) {
 		return { label: '待審核', note: post.copyNote || '' };
 	}
-	if (schedule.kind === 'rush' && !schedule.date) {
-		return { label: '排不進去', note: '最晚發布時間前沒有空檔，請自行發布，或延後最晚發布時間' };
-	}
 	return { label: errors ? '發布失敗，待重試' : '待發布', note: errors, ready: Boolean(schedule.date) };
 }
 
@@ -706,21 +699,6 @@ function listSlots(now, config) {
 		week = addDays(week, 7);
 	} while (addDays(week, config.weekday - 1) < end);
 	return slots;
-}
-
-// 最近一個沒有其他貼文的日子；最晚發布時間前沒有空檔時回傳空字串
-function pickRushDate(post, others, now, config) {
-	const today = toDate(now);
-	const isTaken = (date) => others.some((item) => item.status.publishedOn === date
-		|| (!isStarted(item) && !isStopped(item) && now <= item.expiresAt && item.status.schedule && item.status.schedule.date === date));
-	let date = now < toTime(today, config.minutes) ? today : addDays(today, 1);
-	while (toTime(date, config.minutes) <= post.expiresAt) {
-		if (!isTaken(date)) {
-			return date;
-		}
-		date = addDays(date, 1);
-	}
-	return '';
 }
 
 // converted：轉檔完成的內容（貼文路徑 → 原檔雜湊值和照片），只有「完成送審」才有
@@ -771,8 +749,6 @@ function plan(posts, donePosts, now, config, converted = new Map()) {
 		const { schedule } = post.status;
 		if (!post.unchanged && (schedule.kind !== 'weekly' || schedule.week)) {
 			submit(post, now, converted.get(post.dir));
-		} else if (schedule.kind === 'rush' && !schedule.date && isApproved(post)) {
-			schedule.date = pickRushDate(post, all.filter((item) => item !== post), now, config);
 		}
 	}
 	return missing;
@@ -798,9 +774,6 @@ function submit(post, now, result) {
 	// 資料夾已存在時換下一個版本號，不清空來路不明的檔案
 	while (fs.existsSync(copyDirOf(post))) {
 		status.review.version += 1;
-	}
-	if (status.schedule.kind === 'rush') {
-		status.schedule.date = '';
 	}
 	post.needsCopy = false;
 	post.result = result;
@@ -1254,7 +1227,7 @@ function isDue(post, now, config) {
 	return now >= toTime(post.status.schedule.date, config.minutes);
 }
 
-// 當天指定的先發，再來是其他加發，最後是每週的貼文；同類中快過期的先發
+// 當天指定的先發，再來是錯過日期的指定貼文，最後是每週的貼文；同類中快過期的先發
 function compareDue(a, b, today) {
 	const rank = ({ tag }) => {
 		if (tag.kind === 'weekly') {
