@@ -14,12 +14,13 @@
 
 ## 目前進度
 
-- [ ] 審核關卡、轉檔和 Discord 在 n8n 實際匯入、試跑（見「使用者回來後的實測清單」）
+- [ ] 審核關卡、轉檔和 Discord 在 n8n 實際試跑（見「使用者回來後的實測清單」）。已匯入並啟用「社群自動發文（第二階段）」，Discord 連線測試成功（2026-12-21）
+- [ ] Discord 審核改用論壇頻道（使用者 2026-12-21 決定，見「2. 第二階段」）
 - [ ] 加入 Discord 後要更新隱私政策網頁：送審時文案和預覽圖會傳到 Discord（之後加入 Gemini 時再更新一次）
 - [ ] 第二階段其餘步驟：範例資料夾、Gemini 寫文案
 - [ ] 第二階段之後：場域題材庫等，見「功能清單」
 
-開發電腦的 `social-autopost-n8n` 容器執行中，`.env` 已建立，已填 Meta 設定。Meta 應用程式已發佈（2026-12-20，只要求隱私政策網址，沒有要求商家驗證）；發佈前 FB 貼文別人看不到，發佈後可以。加入 Gemini、Discord 後要更新隱私政策網頁。測試貼文已移到 `materials/已發布/2026-12-21-測試`。測試後已改回 `DRY_RUN=true`，接手時仍要先確認目前的模式。
+開發電腦的 `social-autopost-n8n` 容器執行中，`.env` 已建立，已填 Meta 設定。Meta 應用程式已發佈（2026-12-20，只要求隱私政策網址，沒有要求商家驗證）；發佈前 FB 貼文別人看不到，發佈後可以。加入 Gemini、Discord 後要更新隱私政策網頁。測試貼文已移到 `materials/已發布/2026-12-21-測試`。2026-12-21 使用者為了實測 Discord 改成 `DRY_RUN=false`，`materials` 裡有測試資料夾，接手時要先確認目前的模式和素材。
 
 專案放在 GitHub 私人儲存庫 `butlerbard/social-autopost`，不含 `.env`、`materials` 和截圖。`docs/學習筆記.md` 是給使用者複習用的。
 
@@ -32,7 +33,7 @@
 - [x] 測試時「每小時檢查」曾暫時改成 40 分，已確認改回 30 分並重新 Publish
 - [ ] 用 Excel 開著 `總覽.xlsx` 時執行，確認寫入失敗不影響流程，關閉後能更新
 
-### 4. 第二階段（使用者決定先做）
+### 2. 第二階段（使用者決定先做）
 
 完成後的運作順序：放照片和 `note.txt` → Gemini 寫文案 → Discord 審核 → 自動發布。
 
@@ -41,6 +42,7 @@
 - [x] 步驟 1：審核關卡、每篇的發布日期、送審副本
 - [x] 步驟 2：照片檢查、轉檔和輕量化
 - [x] 步驟 3：Discord 審核和通知，用模擬的 Discord 測試
+- [ ] Discord 審核改用論壇頻道：一篇貼文一則論壇貼文，Bot 管理狀態標籤和標題，發布結果回覆在同一則貼文裡。先用測試用的論壇頻道確認 Discord 的封存、關閉和標籤行為，再寫實作計畫給使用者確認。不在下面的自動實作授權範圍內
 - [ ] 步驟 4：範例資料夾和 `note.txt`
 - [ ] 步驟 5：Gemini 寫文案，用模擬的 Gemini 測試
 
@@ -64,11 +66,11 @@
 
 **使用者說要實測時，先提醒這份清單，一次只測一步，前一步正常才測下一步。**
 
-**步驟 1：試跑審核關卡**（`.env` 維持 `DRY_RUN=true`，不用重建容器）
+**步驟 1：試跑審核關卡**（2026-12-21 已匯入並啟用，試跑結果還沒回報）（`.env` 維持 `DRY_RUN=true`，不用重建容器）
 
-- [ ] 開啟 Docker Desktop，啟動完成後打開 <http://localhost:5678>
-- [ ] 打開舊的「社群自動發文（第一階段）」，先停用（Unpublish），再封存或刪除。舊流程沒有審核關卡，這步最重要
-- [ ] 新增流程，從右上角選單選「Import from file」，匯入 `workflows\publish.json`
+- [x] 開啟 Docker Desktop，啟動完成後打開 <http://localhost:5678>
+- [x] 打開舊的「社群自動發文（第一階段）」，先停用（Unpublish），再封存或刪除。舊流程沒有審核關卡，這步最重要
+- [x] 新增流程，從右上角選單選「Import from file」，匯入 `workflows\publish.json`
 - [ ] 按「Execute workflow」試跑
 - [ ] 打開 `materials\總覽.xlsx`，確認有「預定日期」和「審核狀態」欄位，以及「缺素材」的列（沒有素材時，其他列是空的，這是正常的）。先不要按 Publish，把結果告訴 AI
 
@@ -85,11 +87,11 @@
 
 **步驟 3：Discord 審核**（照 `README.md`「四、設定 Discord 審核」操作；第 1～4 項維持 `DRY_RUN=true`）
 
-- [ ] 照 README 的 1～4 建立私人頻道和 Bot、把 Bot 加到頻道、取得 ID，填入 `.env` 的三項 Discord 設定。token 不要貼到對話
-- [ ] 在 `social-autopost` 資料夾開啟 PowerShell，執行 `docker compose up -d --force-recreate`，等 1 分鐘後打開 <http://localhost:5678>
-- [ ] 停用並刪除目前的流程，重新匯入 `workflows\publish.json`（這一版多了「每 5 分鐘讀取 Discord」）
-- [ ] 按「Execute workflow」。`#社群審核` 應出現提到你的「連線測試成功」訊息，帶有 ✅，手機也收到通知。沒有出現時，點兩下「檢查並發布」方塊，把「結果」的文字告訴 AI
-- [ ] **以下需要正式模式（`DRY_RUN=false`），會真的送審，必須再次取得使用者同意才做。** 做法是只放一篇日期很遠的測試貼文，就算按了 ✅ 也要到那天才發布；測完一定要把資料夾移出 `materials`，並改回 `DRY_RUN=true`：
+- [x] 照 README 的 1～4 建立私人頻道和 Bot、把 Bot 加到頻道、取得 ID，填入 `.env` 的三項 Discord 設定。token 不要貼到對話
+- [x] 在 `social-autopost` 資料夾開啟 PowerShell，執行 `docker compose up -d --force-recreate`，等 1 分鐘後打開 <http://localhost:5678>
+- [x] 停用並刪除目前的流程，重新匯入 `workflows\publish.json`（這一版多了「每 5 分鐘讀取 Discord」）
+- [x] 按「Execute workflow」。`#社群審核` 應出現提到你的「連線測試成功」訊息，帶有 ✅，手機也收到通知。沒有出現時，點兩下「檢查並發布」方塊，把「結果」的文字告訴 AI
+- [ ] **以下需要正式模式（`DRY_RUN=false`），會真的送審，必須再次取得使用者同意才做。**（改用論壇頻道後，這段要依新的做法改寫再測） 做法是只放一篇日期很遠的測試貼文，就算按了 ✅ 也要到那天才發布；測完一定要把資料夾移出 `materials`，並改回 `DRY_RUN=true`：
 	- [ ] 先確認 `materials` 裡沒有其他會被排程的資料夾（可以暫時移到別處，或名稱前加 `_`）
 	- [ ] 新增資料夾「[指定 2027-12-31] Discord 測試」，放 1～2 張可以公開的照片和 `text.txt`（隨便寫一句）
 	- [ ] `.env` 改成 `DRY_RUN=false`，執行 `docker compose up -d --force-recreate`，n8n 按「Publish」啟用流程
@@ -109,4 +111,4 @@
 
 規則見 `docs/規則.md`。規則大致定案，實作時可和使用者討論後微調。
 
-### 5. 第二階段完成後，再部署到目標電腦
+### 3. 第二階段完成後，再部署到目標電腦
