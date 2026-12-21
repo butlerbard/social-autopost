@@ -4,12 +4,39 @@
 
 **沒有通過審核的內容一律不會發布。** 送審時 Bot 會在你的私人 Discord 頻道貼出文案和預覽圖，你按 ✅ 才會發布（見「四、設定 Discord 審核」）。AI 寫文案還沒做好，目前發布的是你寫在 `text.txt` 的文案。
 
+## 開始之前：指令都在 PowerShell 輸入
+
+Windows 有兩種輸入指令的視窗：PowerShell 和「命令提示字元」（cmd）。**這份說明的指令全部在 PowerShell 輸入，不要用命令提示字元**，有些指令在命令提示字元無法執行。
+
+分辨方式：PowerShell 每一行開頭有 `PS`，例如 `PS C:\Users\你的名字>`；命令提示字元沒有 `PS`。開錯時，輸入 `powershell` 按 Enter，就會切換成 PowerShell。
+
+開啟方式有兩種，說明中會寫要用哪一種：
+
+- **在 `social-autopost` 資料夾開啟 PowerShell**：在檔案總管進入 `social-autopost` 資料夾，在空白處按右鍵，選「在終端機中開啟」。`docker compose` 開頭的指令都要用這種方式，在其他資料夾執行會找不到設定檔。
+- **以系統管理員身分開啟 PowerShell**：按「開始」，搜尋 `PowerShell`，在搜尋結果按右鍵，選「以系統管理員身分執行」，跳出的視窗按「是」。
+
+輸入指令後按 Enter 執行。可以直接複製說明中的指令，在 PowerShell 視窗按右鍵貼上。
+
 ## 一、安裝
 
-1. 在目標電腦安裝 Docker Desktop，並在設定中開啟「登入 Windows 時自動啟動」。重開機後要**登入 Windows**，n8n 才會執行；停在登入畫面時不會發文。
+1. 在目標電腦安裝 WSL2 和 Docker Desktop。n8n 不用另外安裝，步驟 4 會由 Docker 自動下載並執行。
+	1. 安裝 WSL2：Docker Desktop 靠它在 Windows 上執行 n8n。**以系統管理員身分開啟 PowerShell**，執行下面的指令。裝完要重新開機。
+
+		```powershell
+		wsl --install --no-distribution
+		```
+
+	2. 安裝 Docker Desktop：開啟 PowerShell（一般或系統管理員都可以），執行下面的指令。`winget` 是 Windows 11 內建的軟體安裝工具，會自動下載並安裝 Docker Desktop；過程中跳出「是否允許變更」的視窗時按「是」，看到「已成功安裝」（或 `Successfully installed`）就完成了。也可以改到 <https://www.docker.com/products/docker-desktop/> 下載安裝檔，點兩下安裝。
+
+		```powershell
+		winget install -e --id Docker.DockerDesktop
+		```
+
+	3. 開啟 Docker Desktop，同意使用條款（可以不登入）。到 Settings → General 勾選「Start Docker Desktop when you sign in to your computer」（登入 Windows 時自動啟動）。重開機後要**登入 Windows**，n8n 才會執行；停在登入畫面時不會發文。
+	4. 關掉之前開的 PowerShell，重新開啟一個 PowerShell，執行 `docker version`，有顯示 Server 的版本就表示安裝成功。之前開的視窗找不到剛裝好的 `docker` 指令。
 2. 把整個 `social-autopost` 資料夾複製到目標電腦。
 3. 將 `.env.example` 複製成 `.env`。先維持 `DRY_RUN=true`，Meta 和 Discord 設定可以之後再填。
-4. 在資料夾中開啟 PowerShell，執行：
+4. 在 `social-autopost` 資料夾開啟 PowerShell，執行：
 
 	```powershell
 	docker compose up -d
@@ -97,7 +124,7 @@ materials\
 
 	查詢結果裡的雙引號 `"` 和逗號不要填進去。`GRAPH_VERSION` 使用 `v27.0`，這是實際發文測試成功的版本。
 
-6. 檢查設定。這只會讀取資料，不會發文，也無法確認發文權限：
+6. 檢查設定：在 `social-autopost` 資料夾開啟 PowerShell，執行下面的指令。這只會讀取資料，不會發文，也無法確認發文權限：
 
 	```powershell
 	powershell -ExecutionPolicy Bypass -File scripts\check-meta.ps1
@@ -189,12 +216,12 @@ ID 是一長串數字，不要有空格或引號。三項都要填；三項都�
 
 ### 不使用 Discord 時
 
-`.env` 的三項 Discord 設定都空白時，系統照常排程和送審，但只能手動通過：先執行 `docker compose stop`，打開該篇的 `status.json`，把 `"approved": null` 改成和上一行 `"version"` 相同的數字，存檔後執行 `docker compose start`。
+`.env` 的三項 Discord 設定都空白時，系統照常排程和送審，但只能手動通過：先在 `social-autopost` 資料夾開啟 PowerShell，執行 `docker compose stop`，打開該篇的 `status.json`，把 `"approved": null` 改成和上一行 `"version"` 相同的數字，存檔後執行 `docker compose start`。
 
 ## 五、正式發布
 
 1. 把 `.env` 的 `DRY_RUN` 改成 `false`。
-2. 重新建立容器，讓設定生效：
+2. 重新建立容器，讓設定生效：在 `social-autopost` 資料夾開啟 PowerShell，執行：
 
 	```powershell
 	docker compose up -d --force-recreate
@@ -226,7 +253,7 @@ ID 是一長串數字，不要有空格或引號。三項都要填；三項都�
 | 需人工確認 | 送出時斷線或當機，不確定是否已發出 |
 | Discord 有問題 | 「（Discord）」那一列，依「說明」修正；讀取失敗期間不會發布新貼文 |
 
-處理狀態前，先執行 `docker compose stop` 暫停 n8n；改完並存檔後，再執行 `docker compose start`。
+處理狀態前，先在 `social-autopost` 資料夾開啟 PowerShell，執行 `docker compose stop` 暫停 n8n；改完並存檔後，再執行 `docker compose start`。
 
 **停止重試後想再試一次**：修正問題，把 `status.json` 的 `"attempts"` 改成 `0`。只適用於兩邊都沒發出，或同一週內的部分發布。
 
