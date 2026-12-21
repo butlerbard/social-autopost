@@ -506,6 +506,12 @@ const tests = {
 		assert.equal(cnt(FEED), 2);
 		assert(isDone('[指定 2026-12-24] C'));
 	},
+	async '指定日期：全形括號、沒有空白也能辨識'() {
+		const names = ['【指定 2026-12-24】 A', '［指定 2026-12-25］ B', '[指定2026-12-26] C', '[ 指定  2026-12-27 ] D'];
+		names.forEach((name) => put(name));
+		const o = await exec(MON);
+		names.forEach((name, i) => assert.equal(row(o, name).預定日期, `2026-12-${24 + i}`, name));
+	},
 	async '指定日期：排程後才加入，不動已排好的貼文'() {
 		put('A');
 		put('B');
@@ -575,10 +581,14 @@ const tests = {
 		assert.equal(cnt(FEED), 1);
 	},
 	async '標記寫錯時不發並說明'() {
-		const names = ['[指定 1-5] A', '[指定 2027-02-30] B', '[指定 2027-01-05][指定 2027-01-06] C'];
-		names.forEach((name) => put(name));
+		const names = ['[指定 1-5] A', '[指定 2027-02-30] B', '[指定 2027-01-05][指定 2027-01-06] C', '[指定] D', '[指定 明天] E'];
+		const formats = ['[指定 2027.01.05] F', '【指定 2027 1 5】 G', '[指定 2027年01月05日] H', '[指定２０２７-０１-０５] I', '[指定 ２０２７-０１-０５] J', '[指定-2027-01-05] K', '[指定：2027-01-05] L',
+			'[指定=2027-01-05] M', '【指定＝２０２７-０１-０５】N', '[指定_2027-01-05] O', '[指定（2027-01-05）] P'];
+		[...names, ...formats].forEach((name) => put(name));
 		const o = await exec(MON);
-		for (const name of names) assert.match(row(o, name).說明, /標記有誤/);
+		for (const name of names) assert.match(row(o, name).說明, /標記有誤/, name);
+		for (const name of formats) assert.match(row(o, name).說明, /標記有誤：日期要用半形數字/, name);
+		assert.doesNotMatch(row(o, '[指定 明天] E').說明, /日期要用/);
 	},
 	async '上一篇補發另一平台時，不影響當天的新貼文'() {
 		put('A');
@@ -753,7 +763,7 @@ const tests = {
 		assert(isDone(B));
 	},
 	async '標記缺括號、note.txt 漏冒號時停下來'() {
-		const names = ['[指定 2027-01-05 A', '【指定 2027-01-05 B', '[指定 2027-01-05] [指定 2027-01-06 C'];
+		const names = ['[指定 2027-01-05 A', '【指定 2027-01-05 B', '[指定 2027-01-05] [指定 2027-01-06 C', '[指定 2027-01-05 【霧峰】 F', '[指定 2027-01-05] 指定 2027-01-06] G', '活動 [指定', '封面【   指定', '[指定 2027-01-05] 花絮【指定', '【成果展 指定 2027-01-05] H', '[指定 2027-01-05] 【花絮 指定 2027-01-06] I', '[指定 2027-01-05] [指定=2027-01-06] J'];
 		names.forEach((name) => put(name));
 		put('D', { files: { 'note.txt': '類型 宣傳\n最晚發布時間 2026-12-20 18:00' } });
 		put('E', { files: { 'note.txt': '類型（宣傳／成果）：成果\n最晚發布時間（例如 2027-01-14 18:00）：\n重點：有冒號' } });
@@ -808,12 +818,15 @@ const tests = {
 		assert(isDone('[指定 2026-12-22] A'));
 	},
 	async '標記只有右括號也停下來，一般名稱不受影響'() {
-		const bad = ['指定 2027-01-05] A', '指定 2027-01-05】 B'];
-		const good = ['指定席活動', '2027 [霧峰] 走讀', '不指定日期'];
+		const bad = ['指定 2027-01-05] A', '指定 2027-01-05】 B', '指定 2027.01.05] C', '指定 2027年01月05日】D', '指定2027年1月5日] E', '指定 ２０２７年０１月０５日】F', '指定 -2027-01-05] G', '指定 .2027.01.05］H', '指定：2027-01-05] I', '指定 2027-01-05 J', '指定2027-01-05 成果展 K',
+			'成果展【場地指定 2027】 L', '[霧峰 指定 2027 走讀] M', '成果展【場地[霧峰]指定 2027】 N',
+			'指定=2027-01-05] O', '指定_2027-01-05 成果展 P', '[指定 2027-01-05] 花絮 指定＝2027-01-06 Q'];
+		const good = ['指定席活動', '2027 [霧峰] 走讀', '不指定日期', '[指定席] 音樂會', '【指定動作】成果展', '［指定曲］合唱', '【活動[指定席]音樂會】', 'Designated 指定Area', '[指定席] [指定 2027-01-05] 音樂會'];
 		[...bad, ...good].forEach((name) => put(name));
 		const o = await exec(MON);
 		for (const name of bad) assert.match(row(o, name).說明, /標記有誤/, name);
-		for (const name of good) assert.equal(row(o, name).狀態, '待審核', name);
+		for (const name of good.slice(0, -1)) assert(['待審核', '排隊中'].includes(row(o, name).狀態) && !/標記有誤/.test(row(o, name).說明), name);
+		assert.equal(row(o, '[指定席] [指定 2027-01-05] 音樂會').預定日期, '2027-01-05');
 	},
 	async 'note.txt 內文以「類型」開頭不會被誤擋'() {
 		put('A', { files: { 'note.txt': '類型：故事\n重點：\n類型多元的地方活動吸引許多居民\n最晚發布時間還沒決定' } });

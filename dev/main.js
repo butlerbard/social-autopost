@@ -345,19 +345,33 @@ function newPost(name, dir) {
 }
 
 // 資料夾名稱的標記：[指定 2027-01-05]
+// 寧可停下來請使用者改名，也不要把寫錯的標記當成每週的貼文，所以下列都算標記：
+// 「指定」後面接數字（中間可以有任何空白或符號，全形數字也算）；括號後的「指定」後面不是文字，或在名稱結尾
+// [指定席]、指定席活動這類「指定」後面直接接文字的一般名稱不受影響
+const TAG_DATE = /指定[^\p{L}\p{N}]*\p{Nd}/gu;
+const TAG_OPEN = /[[［【]\s*指定(?!\p{L})/gu;
+const TAG_FULL = /[[［【]\s*(指定)([^[［【\]］】]*)[\]］】]/g;
+
 function readTag(name) {
-	const tags = [...name.matchAll(/[[［【]\s*指定([^\]］】]*)[\]］】]/g)];
-	// 只有一邊括號的也算標記，避免寫錯時被當成每週的貼文
-	const starts = name.match(/[[［【]\s*指定|(?<![[［【]\s*)指定\s*[\d-]+\s*[\]］】]/g) || [];
-	if (!starts.length) {
+	const spots = new Set();
+	for (const pattern of [TAG_DATE, TAG_OPEN]) {
+		for (const match of name.matchAll(pattern)) {
+			spots.add(match.index + match[0].indexOf('指定'));
+		}
+	}
+	if (!spots.size) {
 		return { tag: '', kind: 'weekly', date: '' };
 	}
-	const isSingle = starts.length === 1 && tags.length === 1;
-	const value = tags[0] ? tags[0][1].trim() : '';
+	const tags = [...name.matchAll(TAG_FULL)].filter((match) => spots.has(match.index + match[0].indexOf('指定')));
+	const isSingle = spots.size === 1 && tags.length === 1;
+	const value = isSingle ? tags[0][2].trim() : '';
 	if (isSingle && isDate(value)) {
 		return { tag: `指定 ${value}`, kind: 'fixed', date: value };
 	}
-	return { tag: '', kind: 'weekly', date: '', problem: '資料夾名稱的標記有誤，請寫成 [指定 2027-01-05]，只能有一個' };
+	const problem = isSingle && /\p{Nd}/u.test(value)
+		? '資料夾名稱的標記有誤：日期要用半形數字寫成 2027-01-05 這種格式，而且是存在的日期，例如 [指定 2027-01-05]'
+		: '資料夾名稱的標記有誤，請寫成 [指定 2027-01-05]，只能有一個';
+	return { tag: '', kind: 'weekly', date: '', problem };
 }
 
 // 從 note.txt 讀取類型和最晚發布時間，其他欄位由寫文案的步驟使用
