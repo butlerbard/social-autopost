@@ -17,6 +17,8 @@ const CACHE_FILE = path.join(ROOT, '.overview-cache.json');
 const OVERVIEW_FILE = path.join(ROOT, '總覽.xlsx');
 const CONVERT_DIR = path.join(ROOT, '.convert'); // 轉檔用的暫存資料夾，每次執行一個子資料夾
 const CONVERT_LOG = path.join(ROOT, '.convert-log.json'); // 轉檔失敗或中斷的紀錄
+const EXAMPLE_NAME = '_範例（請複製）'; // 開頭是 _，不會被送審
+const EXAMPLE_DIR = path.join(ROOT, EXAMPLE_NAME);
 
 const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
@@ -48,6 +50,54 @@ const MAX_DISCORD_SENDS = 10; // 每次執行最多送出的通知和回覆
 const MAX_REVIEW_SENDS = 5; // 每次執行最多貼出的送審訊息
 const MAX_PREVIEW_SIZE = 24 * 1024 * 1024; // Discord 一則訊息最多 25MiB
 const LOCK_WAIT_TRIES = 48; // 發布檢查遇到鎖時，每 5 秒再試一次，最多 4 分鐘
+
+// ---------- note.txt 範本：系統產生的檔案是唯一的格式 ----------
+const NOTE_TEMPLATE = [
+	'# 填在冒號後面，不確定的留空。# 開頭的行是說明，系統會忽略。',
+	'# 請不要寫參與者的姓名、電話等個資。',
+	'',
+	'類型（宣傳／成果／故事／知識）：',
+	'主題：',
+	'日期和時間（例如 2027-01-16 09:00）：',
+	'地點：',
+	'',
+	'# 想到什麼寫什麼，幾句話就好，可以換行',
+	'# 「宣傳」請寫參加對象、名額和費用',
+	'重點：',
+	'',
+	'',
+	'# 以下只有「宣傳」要填',
+	'報名方式：',
+	'最晚發布時間（例如 2027-01-14 18:00）：',
+	'',
+].join('\r\n');
+
+const EXAMPLE_GUIDE = [
+	'使用方式',
+	'',
+	'1. 複製這個資料夾，改成活動或主題的名稱，例如「北溝生態導覽」。名稱開頭不要有 _。',
+	'2. 放入 1～10 張照片（JPG、PNG、HEIC）。',
+	'3. 打開 note.txt，填在冒號後面。# 開頭的是說明，不用刪。',
+	'   必填：宣傳 → 類型、主題、日期和時間、地點、重點、最晚發布時間',
+	'         成果 → 類型、主題、日期和時間、地點、重點',
+	'         故事、知識 → 類型、主題、重點',
+	'4. 想指定發布日期，在資料夾名稱加上 [指定 2027-01-05]。',
+	'5. 放好 5 分鐘後系統會處理，到 Discord 的「社群貼文審核」審核。',
+	'',
+	'- 還沒寫好的資料夾，名稱開頭加上 _ 就不會被處理。',
+	'- 想自己寫文案，可以另外放 text.txt，系統會直接使用，不經 AI 改寫，但仍要審核。',
+	'- 這個範例資料夾不會被發布；刪掉的話，系統會再建立一份。',
+	'',
+].join('\r\n');
+
+const NOTE_LABELS = ['類型', '主題', '日期和時間', '地點', '重點', '報名方式', '最晚發布時間'];
+const NOTE_TYPES = ['宣傳', '成果', '故事', '知識'];
+const NOTE_REQUIRED = {
+	宣傳: ['主題', '日期和時間', '地點', '重點', '最晚發布時間'],
+	成果: ['主題', '日期和時間', '地點', '重點'],
+	故事: ['主題', '重點'],
+	知識: ['主題', '重點'],
+};
 
 // ---------- 設定 ----------
 function readConfig() {
@@ -340,6 +390,7 @@ function newPost(name, dir) {
 		hasText: false,
 		draft: '', // 使用中的 draft-vN.txt；空白表示用 text.txt
 		hasNote: false,
+		note: null, // note.txt 讀出的項目，給寫文案的步驟使用
 		expiresAt: Infinity,
 		unchanged: false, // 目前的素材是否和送審副本相同
 		isSettling: false, // 檔案剛更新，稍後再看
@@ -378,32 +429,75 @@ function readTag(name) {
 	return { tag: '', kind: 'weekly', date: '', problem };
 }
 
-// 從 note.txt 讀取類型和最晚發布時間，其他欄位由寫文案的步驟使用
-function readNote(text) {
+// 時間寫成 2027-01-14 18:00；withTime 為 false 時也接受只有日期
+function readNoteTime(value, withTime = true) {
+	const match = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:\s+([01]?\d|2[0-3])[:：]([0-5]\d))?$/.exec(value);
+	if (!match || (withTime && match[4] === undefined)) {
+		return null;
+	}
+	const date = [match[1], match[2].padStart(2, '0'), match[3].padStart(2, '0')].join('-');
+	if (!isDate(date)) {
+		return null;
+	}
+	const minutes = match[4] === undefined ? 0 : Number(match[4]) * 60 + Number(match[5]);
+	const hasTime = match[4] !== undefined;
+	return { date, hasTime, time: toTime(date, minutes), text: hasTime ? `${date} ${match[4].padStart(2, '0')}:${match[5]}` : date };
+}
+
+// 讀取 note.txt。只認範本的「項目：內容」；沒有項目名稱的文字和不認識的項目都當成重點
+// needsAll：沒有 text.txt，要交給 AI 寫文案，所以檢查類型對應的必填項目
+function readNote(text, needsAll) {
 	if (text.includes('\uFFFD')) {
 		return { problem: 'note.txt 不是 UTF-8 編碼，請用記事本另存成 UTF-8' };
 	}
 	const lines = text.split(/\r?\n/).filter((line) => !line.trim().startsWith('#'));
-	const valuesOf = (label) => lines
-		.map((line) => new RegExp(`^\\s*${label}\\s*(?:（[^）]*）|\\([^)]*\\))?\\s*[：:](.*)$`).exec(line))
-		.filter(Boolean)
-		.map((match) => match[1].trim())
-		.filter(Boolean);
 	if (lines.some((line) => /^\s*(類型|最晚發布時間)\s*(（[^）]*）|\([^)]*\))?(\s*\d|\s+[^\s：:（(]|\s*$)/.test(line))) {
 		return { problem: 'note.txt 的「類型」或「最晚發布時間」後面要加冒號' };
 	}
-	const limits = valuesOf('最晚發布時間');
-	if (!limits.length) {
-		return valuesOf('類型').some((value) => value.includes('宣傳'))
-			? { problem: 'note.txt 的類型是宣傳，必須填寫「最晚發布時間」' }
-			: {};
+	const values = Object.fromEntries(NOTE_LABELS.map((label) => [label, []]));
+	const pattern = new RegExp(`^\\s*(${NOTE_LABELS.join('|')})\\s*(?:（[^）]*）|\\([^)]*\\))?\\s*[：:](.*)$`);
+	for (const line of lines) {
+		const match = pattern.exec(line);
+		const [label, value] = match ? [match[1], match[2].trim()] : ['重點', line.trim()];
+		if (value) {
+			values[label].push(value);
+		}
 	}
-	const match = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})\s+([01]?\d|2[0-3])[:：]([0-5]\d)$/.exec(limits[0]);
-	const date = match ? [match[1], match[2].padStart(2, '0'), match[3].padStart(2, '0')].join('-') : '';
-	if (limits.length > 1 || !isDate(date)) {
+	const single = (label) => (values[label].length === 1 ? values[label][0] : '');
+	const limits = values['最晚發布時間'];
+	const limit = limits.length === 1 ? readNoteTime(limits[0]) : null;
+	const type = NOTE_TYPES.includes(single('類型')) ? single('類型') : '';
+	const fields = {
+		type,
+		topic: values['主題'].join(' '),
+		when: values['日期和時間'].length === 1 ? readNoteTime(values['日期和時間'][0], false) : null,
+		place: values['地點'].join(' '),
+		points: values['重點'].join('\n'),
+		signup: values['報名方式'].join(' '),
+	};
+	if (needsAll) {
+		const isMissing = {
+			主題: !fields.topic,
+			日期和時間: !fields.when || (type === '宣傳' && !fields.when.hasTime),
+			地點: !fields.place,
+			重點: !fields.points,
+			最晚發布時間: !limit,
+		};
+		const missing = type
+			? NOTE_REQUIRED[type].filter((label) => isMissing[label])
+			: ['類型', ...['主題', '重點'].filter((label) => isMissing[label])];
+		if (missing.length) {
+			return { problem: `note.txt 缺少或看不懂：${missing.join('、')}，請照「${EXAMPLE_NAME}」裡的 note.txt 填寫` };
+		}
+	} else if (!limits.length) {
+		return values['類型'].some((value) => value.includes('宣傳'))
+			? { problem: 'note.txt 的類型是宣傳，必須填寫「最晚發布時間」' }
+			: { fields };
+	}
+	if (limits.length && !limit) {
 		return { problem: 'note.txt 的「最晚發布時間」無法辨識，請只填一個，例如 2027-01-14 18:00' };
 	}
-	return { expiresAt: toTime(date, Number(match[4]) * 60 + Number(match[5])) };
+	return { fields, expiresAt: limit ? limit.time : undefined };
 }
 
 function loadPost(name, dir) {
@@ -443,7 +537,8 @@ function loadPost(name, dir) {
 
 	post.tag = readTag(name);
 	post.hasNote = files.includes('note.txt');
-	const note = post.hasNote ? readNote(readText(path.join(dir, 'note.txt'))) : {};
+	const note = post.hasNote ? readNote(readText(path.join(dir, 'note.txt')), !post.hasText && !post.draft) : {};
+	post.note = note.fields || null;
 	post.expiresAt = note.expiresAt || Infinity;
 	post.materialProblem = post.tag.problem || note.problem || '';
 	return post;
@@ -483,6 +578,12 @@ function findProblem(post) {
 		return post.materialProblem;
 	}
 	if (!post.caption) {
+		if (post.hasNote && !post.hasText) {
+			return 'note.txt 已填好，但 AI 寫文案還沒開放，目前請另外放 text.txt';
+		}
+		if (!post.hasNote && !post.hasText && post.photos.length) {
+			return `缺少 note.txt，請照「${EXAMPLE_NAME}」裡的 note.txt 填寫`;
+		}
 		return '缺少 text.txt 或內容是空的';
 	}
 	if (post.caption.includes('\uFFFD')) {
@@ -1272,6 +1373,64 @@ function postpone(posts, now, config) {
 	}
 }
 
+// 範例資料夾不存在時建立；已有的檔案不覆蓋
+function ensureExample() {
+	if (fs.existsSync(EXAMPLE_DIR)) {
+		return [];
+	}
+	try {
+		fs.mkdirSync(EXAMPLE_DIR);
+		fs.writeFileSync(path.join(EXAMPLE_DIR, 'note.txt'), NOTE_TEMPLATE, { flag: 'wx' });
+		fs.writeFileSync(path.join(EXAMPLE_DIR, '使用說明.txt'), EXAMPLE_GUIDE, { flag: 'wx' });
+		return [`已建立範例資料夾「${EXAMPLE_NAME}」`];
+	} catch (error) {
+		return [`無法建立範例資料夾：${error.message}`];
+	}
+}
+
+// 有照片但沒有 note.txt 和 text.txt、也還沒送審過的資料夾，放入空白的 note.txt 並提醒一次
+// 試跑時不改動素材資料夾，總覽會說明缺少 note.txt
+function addMissingNotes(posts) {
+	if (config.dryRun) {
+		return [];
+	}
+	const added = [];
+	for (const post of posts) {
+		if (post.problem || post.hasNote || post.hasText || post.draft || post.status.review || !post.photos.length) {
+			continue;
+		}
+		try {
+			fs.writeFileSync(path.join(post.dir, 'note.txt'), NOTE_TEMPLATE, { flag: 'wx' });
+			added.push(post.name);
+		} catch (error) {
+			// 寫不進去時總覽會顯示缺少 note.txt
+		}
+	}
+	return added;
+}
+
+// 還沒送審的貼文，note.txt 有問題時在 Discord 說明；同一個問題只通知一次，問題改變才再通知
+// note.txt 剛改過的先不通知，避免使用者還在填寫；剛放入空白範本的立刻通知
+function queueNoteNotices(posts, added, now) {
+	const items = [];
+	for (const post of posts) {
+		const problem = post.materialProblem || '';
+		if (post.status.review || !problem.includes('note.txt')) {
+			continue;
+		}
+		const isAdded = added.includes(post.name);
+		const file = path.join(post.dir, 'note.txt');
+		if (!isAdded && fs.existsSync(file) && Math.abs(now - fs.statSync(file).mtimeMs) < STABLE_TIME) {
+			continue;
+		}
+		const text = isAdded
+			? `「${post.name}」有照片但還沒有 note.txt，已放入空白的 note.txt，請打開填寫類型、主題、重點等項目`
+			: `「${post.name}」${problem}`;
+		items.push({ key: `note:${post.name}:${problem}`, text });
+	}
+	notify(items);
+}
+
 async function run(config, now) {
 	const today = toDate(now);
 	const notes = [];
@@ -1289,10 +1448,14 @@ async function run(config, now) {
 		notes.push(...discord.notes);
 		notes.push(...moveFinished(now));
 	}
+	notes.push(...ensureExample());
+	const added = addMissingNotes(listPosts(ROOT));
+	notes.push(...added.map((name) => `「${name}」已放入空白的 note.txt`));
 	const posts = listPosts(ROOT);
 	const donePosts = listPosts(DONE_DIR);
 	markDuplicates(posts, donePosts);
 	posts.forEach((post) => inspect(post, now));
+	queueNoteNotices(posts, added, now);
 
 	const before = new Map(posts.map((post) => [post, JSON.stringify(post.status)]));
 	plan(posts, donePosts, now, config);

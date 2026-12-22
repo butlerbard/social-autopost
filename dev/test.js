@@ -2590,6 +2590,95 @@ const tests = {
 		await Promise.all([exec(MON), exec(MON)]);
 		assert.equal(cnt(FEED), 1);
 	},
+	// ---------- 範例資料夾和 note.txt ----------
+	async '範例資料夾：自動建立 note.txt 和使用說明，已存在不覆蓋，也不會送審'() {
+		const ex = base + '/_範例（請複製）';
+		await exec(MON, { DRY_RUN: 'true' });
+		assert.match(fs.readFileSync(ex + '/note.txt', 'utf8'), /類型（宣傳／成果／故事／知識）：\r\n主題：/);
+		assert.match(fs.readFileSync(ex + '/使用說明.txt', 'utf8'), /複製這個資料夾/);
+		fs.writeFileSync(ex + '/note.txt', '改過');
+		fs.writeFileSync(ex + '/1.jpg', jpg(1));
+		fs.writeFileSync(ex + '/text.txt', '文案');
+		const o = await exec(MON);
+		assert.equal(fs.readFileSync(ex + '/note.txt', 'utf8'), '改過');
+		assert(!fs.existsSync(ex + '/status.json'));
+		assert(!row(o, '_範例（請複製）'));
+		removeDir(ex);
+		await exec('2026-12-21T13:30:00');
+		assert(fs.existsSync(ex + '/note.txt'));
+	},
+	async '有照片沒有 note.txt 和 text.txt：放入空白 note.txt 並提醒一次；試跑不放，已有的不覆蓋'() {
+		put('A', { text: null });
+		put('B', { text: null, photos: 0, files: { 'a.txt': 'x' } });
+		put('C', { text: null, files: { 'note.txt': '自己寫的' } });
+		put('D');
+		let o = await exec(MON, { ...DENV, DRY_RUN: 'true' });
+		assert(!fs.existsSync(base + '/A/note.txt'));
+		assert.match(row(o, 'A').說明, /缺少 note\.txt，請照「_範例（請複製）」/);
+		o = await dexec(MON);
+		assert.match(fs.readFileSync(base + '/A/note.txt', 'utf8'), /^# 填在冒號後面/);
+		assert(!fs.existsSync(base + '/B/note.txt'));
+		assert.equal(fs.readFileSync(base + '/C/note.txt', 'utf8'), '自己寫的');
+		assert(!fs.existsSync(base + '/D/note.txt'));
+		assert.match(row(o, 'A').說明, /note\.txt 缺少或看不懂：類型、主題、重點/);
+		await dsync('2026-12-21T12:32:00');
+		fs.unlinkSync(base + '/A/note.txt');
+		await dexec('2026-12-21T13:30:00');
+		await dsync('2026-12-21T13:32:00');
+		assert.equal(said(/「A」有照片但還沒有 note\.txt，已放入空白的 note\.txt/), 1);
+		assert(fs.existsSync(base + '/A/note.txt'));
+		assert.equal(said(/「A」note\.txt 缺少/), 0);
+		// 已送審過的，刪掉 text.txt 和 note.txt 也不放範本
+		await submitted('2026-12-21T14:30:00');
+		fs.unlinkSync(base + '/D/text.txt');
+		settle('D');
+		await dexec('2026-12-21T15:30:00');
+		assert(!fs.existsSync(base + '/D/note.txt'));
+	},
+	async 'note.txt 有問題時在 Discord 說明一次，問題改變才再說明，剛改過的先等'() {
+		put('A', { text: null, files: { 'note.txt': '類型：宣傳\n主題：導覽\n重點：螢火蟲' } });
+		await dexec(MON);
+		await dexec('2026-12-21T13:30:00');
+		await dsync('2026-12-21T13:32:00');
+		assert.equal(said(/「A」note\.txt 缺少或看不懂：日期和時間、地點、最晚發布時間/), 1);
+		fs.writeFileSync(base + '/A/note.txt', '類型：宣傳\n主題：導覽\n日期和時間：2027-01-16\n地點：桐林\n重點：螢火蟲\n最晚發布時間：2027-01-14 18:00');
+		await dexec('2026-12-21T14:30:00');
+		await dsync('2026-12-21T14:32:00');
+		assert.equal(said(/「A」note\.txt 缺少或看不懂：日期和時間，/), 1);
+		fs.writeFileSync(base + '/A/note.txt', '類型：宣傳\n主題：導覽\n日期和時間：2027-01-16 09:00\n地點：桐林\n重點：螢火蟲\n最晚發布時間：2027-01-14 18:00');
+		const t = T('2026-12-21T15:28:00') / 1000;
+		fs.utimesSync(base + '/A/note.txt', t, t);
+		await dexec('2026-12-21T15:30:00');
+		await dsync('2026-12-21T15:32:00');
+		assert.equal(said(/AI 寫文案還沒開放/), 0);
+		await dexec('2026-12-21T16:30:00');
+		await dsync('2026-12-21T16:32:00');
+		assert.equal(said(/「A」note\.txt 已填好，但 AI 寫文案還沒開放/), 1);
+	},
+	async 'note.txt 必填項目依類型檢查，缺少或看不懂就停下並列出項目'() {
+		const cases = {
+			宣傳缺: '類型：宣傳\n主題：導覽\n重點：螢火蟲',
+			宣傳齊: '類型：宣傳\n主題：導覽\n日期和時間：2027-01-16 09:00\n地點：桐林\n重點：螢火蟲\n最晚發布時間：2027-01-14 18:00',
+			成果齊: '類型：成果\n主題：導覽\n日期和時間：2027/1/16\n地點：桐林\n重點：螢火蟲',
+			故事齊: '類型：故事\n主題：老茶園\n重點：種了五十年',
+			看不懂: '類型：活動\n主題：導覽\n日期和時間：下週六早上\n地點：桐林\n重點：螢火蟲\n最晚發布時間：1/14',
+			宣傳日期錯: '類型：宣傳\n主題：導覽\n日期和時間：下週六早上\n地點：桐林\n重點：螢火蟲\n最晚發布時間：1/14',
+			整段: '1/16 早上九點在桐林社區辦生態導覽，名額 20 人。\n報名到 1/14 晚上六點。',
+			補上項目: '類型：宣傳\n主題：導覽\n日期和時間：2027-01-16 09:00\n地點：桐林\n最晚發布時間：2027-01-14 18:00\n\n1/16 早上九點在桐林社區辦生態導覽。',
+			不認識的項目: '類型：故事\n主題：老茶園\n備註：去年秋天拍的',
+		};
+		for (const [name, content] of Object.entries(cases)) put(name, { text: null, files: { 'note.txt': content } });
+		put('有文案', { files: { 'note.txt': '類型：故事\n隨便寫' } });
+		const o = await exec(MON);
+		const ai = /note\.txt 已填好，但 AI 寫文案還沒開放/;
+		assert.match(row(o, '宣傳缺').說明, /缺少或看不懂：日期和時間、地點、最晚發布時間，/);
+		for (const name of ['宣傳齊', '成果齊', '故事齊', '補上項目', '不認識的項目']) assert.match(row(o, name).說明, ai, name);
+		assert.match(row(o, '看不懂').說明, /缺少或看不懂：類型，/);
+		assert.match(row(o, '宣傳日期錯').說明, /缺少或看不懂：日期和時間、最晚發布時間，/);
+		assert.match(row(o, '整段').說明, /缺少或看不懂：類型、主題，/);
+		for (const name of Object.keys(cases)) assert(!fs.existsSync(`${base}/${name}/送審副本-v1`), name);
+		assert.equal(row(o, '有文案').狀態, '待審核');
+	},
 	async '正式模式缺 token 會報錯'() {
 		await assert.rejects(() => exec(MON, { META_PAGE_TOKEN: '' }));
 	},
