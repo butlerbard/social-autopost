@@ -71,17 +71,21 @@ function readConfig() {
 	if (!config.dryRun && !(config.pageId && config.igId && config.token)) {
 		throw new Error('正式發布需要在 .env 填寫 FB_PAGE_ID、IG_USER_ID、META_PAGE_TOKEN');
 	}
-	// Discord 三項都空白：不使用 Discord，審核只看 status.json；只填一部分或格式不對：不發布新貼文
+	// Discord 四項都空白：不使用 Discord，審核只看 status.json；只填一部分或格式不對：不發布新貼文
+	// channel 是提醒用的文字頻道，forum 是審核用的論壇頻道
 	const discord = {
 		token: String($env.DISCORD_BOT_TOKEN || '').trim(),
 		channel: String($env.DISCORD_CHANNEL_ID || '').trim(),
+		forum: String($env.DISCORD_FORUM_ID || '').trim(),
 		user: String($env.DISCORD_USER_ID || '').trim(),
 	};
 	const isId = (value) => /^\d{15,25}$/.test(value);
-	if (!discord.token && !discord.channel && !discord.user) {
+	if (!discord.token && !discord.channel && !discord.forum && !discord.user) {
 		discord.state = 'off';
 	} else {
-		discord.state = discord.token && isId(discord.channel) && isId(discord.user) ? 'on' : 'invalid';
+		const isValid = discord.token && isId(discord.channel) && isId(discord.forum) && isId(discord.user)
+			&& discord.channel !== discord.forum;
+		discord.state = isValid ? 'on' : 'invalid';
 	}
 	config.discord = discord;
 	return config;
@@ -630,7 +634,7 @@ function isStopped(post) {
 	return (post.status.attempts || 0) >= MAX_ATTEMPTS;
 }
 
-// 使用 Discord 時，還要有這一版的送審訊息，而且讀到的是本人的 ✅；已發出一邊的補發不受影響
+// 使用 Discord 時，還要有這一版在論壇的送審訊息，而且讀到的是本人的 ✅；已發出一邊的補發不受影響
 function isApproved(post) {
 	const { review, discord } = post.status;
 	if (!review || review.approved !== review.version || !post.unchanged) {
@@ -639,7 +643,7 @@ function isApproved(post) {
 	if (config.discord.state === 'off' || isStarted(post)) {
 		return true;
 	}
-	return Boolean(discord) && discord.version === review.version && discord.decision === 'approve';
+	return Boolean(discord) && Boolean(discord.threadId) && discord.version === review.version && discord.decision === 'approve';
 }
 
 // 每週的貼文只在當週有效；所有貼文都不能超過最晚發布時間
@@ -1273,6 +1277,7 @@ async function run(config, now) {
 	const notes = [];
 	// 先讀取 Discord 的圖示和回覆，再決定是否發布（包括開機後的第一次檢查）
 	let isDiscordRead = true;
+	let unread = new Set();
 	if (config.dryRun) {
 		if (isManual && config.discord.state !== 'off') {
 			notes.push(...await testDiscord(config));
@@ -1280,6 +1285,7 @@ async function run(config, now) {
 	} else {
 		const discord = await syncDiscord(config, now, 'read');
 		isDiscordRead = discord.ok;
+		unread = discord.unread;
 		notes.push(...discord.notes);
 		notes.push(...moveFinished(now));
 	}
@@ -1319,7 +1325,10 @@ async function run(config, now) {
 		.sort((a, b) => (deadlineOf(a) < deadlineOf(b) ? -1 : 1));
 	const isUrgent = retries.length && deadlineOf(retries[0]) < now + CHECK_INTERVAL;
 	// 讀不到 Discord 時無法確認使用者有沒有撤回通過，所以不發新貼文；補發另一個平台不受影響
-	const newPost = isDayUsed(today) || isReserved(posts, now, config) || !isDiscordRead ? undefined : listDue()[0];
+	// 論壇貼文的新訊息沒讀完的那幾篇也不發（可能漏掉換文案），其他篇不受影響
+	const newPost = isDayUsed(today) || isReserved(posts, now, config) || !isDiscordRead
+		? undefined
+		: listDue().find((item) => !unread.has(threadOf(item)));
 	const post = isUrgent ? retries[0] : newPost || retries[0];
 	if (!isDiscordRead && !post && listDue().length) {
 		notes.push('Discord 讀取失敗，暫停發布新貼文，下次檢查再試');
