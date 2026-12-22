@@ -29,6 +29,7 @@ const server = http.createServer((q, r) => {
 	q.on('end', () => {
 		const body = Buffer.concat(b);
 		if (q.url.startsWith('/api/v10/')) return discordHandle(q, body, r);
+		if (q.url.startsWith('/v1beta/models/')) return geminiHandle(q, body, r);
 		const u = q.url.split('?')[0].replace('/v26.0/', ''),
 			key = `${q.method} ${u}`;
 		calls.push({
@@ -415,10 +416,33 @@ const threadOf = (name) => dc.threads.get(review(name).channel_id);
 const tagOf = (name) => threadOf(name).applied_tags.map((id) => Object.keys(TAGS).find((k) => TAGS[k] === id));
 const mineOn = (m) => [...m.reactions.values()].filter((x) => x.users.has(BOT)).length;
 // 送審並在 Discord 貼出送審訊息
-async function submitted(time = '2026-12-21T09:30:00') {
-	await dexec(time);
-	await dsync(time.replace(':30:', ':32:'));
+async function submitted(time = '2026-12-21T09:30:00', env = {}) {
+	await dexec(time, env);
+	await dsync(time.replace(':30:', ':32:'), env);
 }
+// ---------- 模擬的 Gemini ----------
+// gm.rule(prompt, call) 可回傳 'drop'（斷線）、[狀態碼, 內容]，或要放進回應的 JSON 物件；沒有回傳時用預設的回應
+let gm;
+const GENV = { GEMINI_API_KEY: 'GK' };
+const DRAFT_OK = { opening: '一起來北溝走走吧！', body: '帶大家認識北溝溪的螢火蟲。', closing: '歡迎一起參加！', hashtags: ['#霧峰', '生態保育', '#不在清單'] };
+const oldCaption = (prompt) => (/目前的貼文：\n---\n([\s\S]*?)\n---/.exec(prompt) || [])[1] || '';
+function geminiHandle(q, body, r) {
+	const payload = JSON.parse(body.toString('utf8'));
+	const prompt = payload.contents[0].parts[0].text;
+	const call = { path: q.url, key: q.headers['x-goog-api-key'], prompt, system: payload.systemInstruction.parts[0].text, body: body.toString('utf8') };
+	gm.calls.push(call);
+	let out = gm.rule ? gm.rule(prompt, call) : undefined;
+	if (out === 'drop') return q.socket.destroy();
+	if (Array.isArray(out)) {
+		r.statusCode = out[0];
+		return r.end(JSON.stringify(out[1]));
+	}
+	if (!out) out = prompt.startsWith('請依下面的 note.txt') ? DRAFT_OK : { caption: oldCaption(prompt).replace(/\n(#[^\n]*)$/, '（新寫法）\n$1') };
+	r.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(out) }] }, finishReason: 'STOP' }] }));
+}
+const NOTE_FULL = '# 說明不要傳\n類型：宣傳\n主題：生態導覽\n日期和時間：2027-01-16 09:00\n地點：桐林社區\n重點：認識北溝溪的螢火蟲\n報名方式：https://forms.gle/x\n最晚發布時間：2027-01-14 18:00';
+const draftOf = (name, n = 1) => fs.readFileSync(`${base}/${name}/draft-v${n}.txt`, 'utf8');
+const caption = (m) => m.embeds[0].description;
 const tests = {
 	// ---------- 審核關卡 ----------
 	async '沒有通過審核一律不發布'() {
@@ -1675,7 +1699,7 @@ const tests = {
 		await dexec('2026-12-21T14:30:00');
 		assert.equal(cnt(FEED), 1);
 	},
-	async '上傳期間在論壇貼文閒聊也先不發，下次讀過後照常發布；提醒頻道的訊息不影響'() {
+	async '上傳期間在論壇貼文輸入文字先不發；文字當成修改意見而暫停，重新按 ✅ 才發；提醒頻道的訊息不影響'() {
 		put('A');
 		await submitted();
 		react(review('A'), '✅');
@@ -1687,6 +1711,13 @@ const tests = {
 		rule = null;
 		assert.equal(cnt(FEED), 0);
 		await dexec('2026-12-21T13:30:00');
+		assert.equal(cnt(FEED), 0);
+		await dsync('2026-12-21T13:32:00');
+		assert.equal(said(/依意見重寫需要 AI 寫文案，這個功能還沒啟用.*這篇先暫停/), 1);
+		unreact(review('A'), '✅');
+		await dsync('2026-12-21T13:37:00');
+		react(review('A'), '✅');
+		await dexec('2026-12-21T14:30:00');
 		assert.equal(cnt(FEED), 1);
 	},
 	async '第 5 次嘗試時 Discord 確認仍會通過'() {
@@ -2650,10 +2681,10 @@ const tests = {
 		fs.utimesSync(base + '/A/note.txt', t, t);
 		await dexec('2026-12-21T15:30:00');
 		await dsync('2026-12-21T15:32:00');
-		assert.equal(said(/AI 寫文案還沒開放/), 0);
+		assert.equal(said(/沒有設定 Gemini/), 0);
 		await dexec('2026-12-21T16:30:00');
 		await dsync('2026-12-21T16:32:00');
-		assert.equal(said(/「A」note\.txt 已填好，但 AI 寫文案還沒開放/), 1);
+		assert.equal(said(/「A」note\.txt 已填好，但沒有設定 Gemini/), 1);
 	},
 	async 'note.txt 必填項目依類型檢查，缺少或看不懂就停下並列出項目'() {
 		const cases = {
@@ -2670,7 +2701,7 @@ const tests = {
 		for (const [name, content] of Object.entries(cases)) put(name, { text: null, files: { 'note.txt': content } });
 		put('有文案', { files: { 'note.txt': '類型：故事\n隨便寫' } });
 		const o = await exec(MON);
-		const ai = /note\.txt 已填好，但 AI 寫文案還沒開放/;
+		const ai = /note\.txt 已填好，但沒有設定 Gemini/;
 		assert.match(row(o, '宣傳缺').說明, /缺少或看不懂：日期和時間、地點、最晚發布時間，/);
 		for (const name of ['宣傳齊', '成果齊', '故事齊', '補上項目', '不認識的項目']) assert.match(row(o, name).說明, ai, name);
 		assert.match(row(o, '看不懂').說明, /缺少或看不懂：類型，/);
@@ -2678,6 +2709,316 @@ const tests = {
 		assert.match(row(o, '整段').說明, /缺少或看不懂：類型、主題，/);
 		for (const name of Object.keys(cases)) assert(!fs.existsSync(`${base}/${name}/送審副本-v1`), name);
 		assert.equal(row(o, '有文案').狀態, '待審核');
+	},
+	// ---------- Gemini 寫文案 ----------
+	async 'AI 初稿：只有 note.txt 時請 Gemini 寫，日期地點報名由程式填入；不傳照片和說明行；試跑不呼叫'() {
+		put('A', { text: null, files: { 'note.txt': NOTE_FULL } });
+		put('B');
+		let o = await exec(MON, { ...GENV, DRY_RUN: 'true' });
+		assert.equal(gm.calls.length, 0);
+		assert.match(row(o, 'A').說明, /試跑時不呼叫 AI/);
+		await dexec('2026-12-21T09:30:00', GENV);
+		assert.equal(gm.calls.length, 1);
+		const [c] = gm.calls;
+		assert.equal(c.key, 'GK');
+		assert.match(c.path, /^\/v1beta\/models\/gemini-3\.5-flash-lite:generateContent/);
+		assert(c.prompt.includes('認識北溝溪的螢火蟲') && !c.prompt.includes('說明不要傳') && !c.body.includes('inlineData'));
+		assert(!gm.calls.some((x) => x.prompt.includes('測試文案')), '有 text.txt 的不傳');
+		const d = draftOf('A');
+		assert.equal(d, '一起來北溝走走吧！\n\n📌 生態導覽\n📅 時間：1/16（六） 09:00\n📍 地點：桐林社區\n📝 報名：https://forms.gle/x\n\n帶大家認識北溝溪的螢火蟲。\n\n歡迎一起參加！\n\n#北溝復麗 #朝陽科技大學 #USR #霧峰 #生態保育');
+		assert.equal(fs.readFileSync(`${base}/A/送審副本-v1/text.txt`, 'utf8'), d);
+		assert.equal(st('A').review.draft, 'draft-v1.txt');
+		await dsync('2026-12-21T09:32:00', GENV);
+		assert.equal(caption(review('A')), d);
+		assert.match(review('A').content, /🔄 請 AI 換一種寫法/);
+		assert(!review('A').content.includes('AI 從 note.txt 整理'));
+		await dexec('2026-12-21T10:30:00', GENV);
+		assert.equal(gm.calls.length, 1, '寫好後不重寫');
+		o = await dexec('2026-12-21T11:30:00', { GEMINI_MODEL: 'gemini-x' });
+		assert.equal(row(o, 'A').審核狀態, '待審核（第 1 版）', '拿掉金鑰後已寫好的草稿照常使用');
+	},
+	async 'AI 整理沒照格式的 note.txt：送審列出 AI 補上的項目請你確認；AI 也找不到就停下，改了 note.txt 才再試'() {
+		put('A', { text: null, files: { 'note.txt': '1/16 早上九點在桐林社區辦生態導覽，名額 20 人。報名到 1/14 晚上六點。' } });
+		put('B', { text: null, files: { 'note.txt': '想介紹一下北溝。' } });
+		gm.rule = (p) => p.includes('桐林社區辦')
+			? { ...DRAFT_OK, type: '宣傳', topic: '生態導覽', date: '2027-01-16', time: '09:00', place: '桐林社區', deadline: '2027-01-14 18:00' }
+			: { ...DRAFT_OK, type: '故事', topic: '' };
+		const o = await dexec('2026-12-21T09:30:00', GENV);
+		await dsync('2026-12-21T09:32:00', GENV);
+		const m = review('A').content;
+		assert.match(m, /🤖 \*\*AI 從 note\.txt 整理的資料，請確認：\*\*\n・類型：宣傳\n・主題：生態導覽\n・日期和時間：2027-01-16 09:00\n・地點：桐林社區\n・最晚發布時間：2027-01-14 18:00/);
+		assert.match(m, /最晚發布：2027-01-14 18:00/);
+		assert.match(row(o, 'B').說明, /note\.txt 缺少「主題」，AI 也找不到，請在 note\.txt 補上/);
+		assert(!fs.existsSync(`${base}/B/draft-v1.txt`));
+		await dexec('2026-12-21T10:30:00', GENV);
+		assert.equal(gm.calls.length, 2, 'AI 也找不到的不重試');
+		await dsync('2026-12-21T10:32:00', GENV);
+		assert.equal(said(/「B」note\.txt 缺少「主題」，AI 也找不到/), 1);
+		gm.rule = () => ({ ...DRAFT_OK, type: '故事', topic: '北溝' });
+		edit('B', 'note.txt', '想介紹一下北溝的老茶園。');
+		await dexec('2026-12-21T11:30:00', GENV);
+		assert(fs.existsSync(`${base}/B/draft-v1.txt`));
+		assert.equal(st('A').review.approved, null);
+	},
+	async 'AI 寫了日期或網址時重寫一次，還是不行記失敗；3 次後停止並提醒，改了 note.txt 才再試'() {
+		put('A', { text: null, files: { 'note.txt': NOTE_FULL } });
+		gm.rule = () => ({ ...DRAFT_OK, body: '1/16 見！' });
+		let o = await dexec('2026-12-21T09:30:00', GENV);
+		assert.equal(gm.calls.length, 2);
+		assert(gm.calls[1].prompt.includes('上一次的結果不符合規則：寫了日期或時間'));
+		assert.match(row(o, 'A').說明, /等待 AI 寫文案，上次失敗：寫出的文案不符合規則/);
+		gm.rule = () => ({ ...DRAFT_OK, closing: '詳見 https://x.com' });
+		await dexec('2026-12-21T10:30:00', GENV);
+		o = await dexec('2026-12-21T11:30:00', GENV);
+		assert.equal(gm.calls.length, 6);
+		assert.match(row(o, 'A').說明, /AI 寫文案失敗 3 次，已停止：寫出的文案不符合規則（寫了網址）。修改 note\.txt 後會再試/);
+		await dexec('2026-12-21T12:30:00', GENV);
+		assert.equal(gm.calls.length, 6);
+		await dsync('2026-12-21T12:32:00', GENV);
+		assert.equal(said(/「A」AI 寫文案失敗 3 次/), 1);
+		gm.rule = null;
+		edit('A', 'note.txt', NOTE_FULL + '\n多一句');
+		await dexec('2026-12-21T13:30:00', GENV);
+		assert(fs.existsSync(`${base}/A/draft-v1.txt`));
+	},
+	async 'Gemini 額度用完暫停一小時並提醒一次，之後自動再試；斷線不算失敗次數；金鑰錯誤暫停 6 小時'() {
+		put('A', { text: null, files: { 'note.txt': NOTE_FULL } });
+		put('B', { text: null, files: { 'note.txt': NOTE_FULL.replace('生態導覽', '茶園導覽') } });
+		gm.rule = () => [429, { error: { message: 'Resource exhausted' } }];
+		let o = await dexec('2026-12-21T09:30:00', GENV);
+		assert.equal(gm.calls.length, 1, '額度用完就不再呼叫其他篇');
+		assert.match(row(o, 'A').說明, /Gemini 暫停使用到 2026-12-21 10:30（額度用完或太頻繁/);
+		await dsync('2026-12-21T09:32:00', GENV);
+		await dexec('2026-12-21T09:30:00', GENV);
+		assert.equal(gm.calls.length, 1);
+		assert.equal(said(/Gemini 暫停使用 1 小時：額度用完/), 1);
+		gm.rule = () => 'drop';
+		await dexec('2026-12-21T10:31:00', GENV);
+		assert.equal(st('A').ai.fails, 0);
+		gm.rule = () => [400, { error: { message: 'API key not valid. Please pass a valid API key.' } }];
+		o = await dexec('2026-12-21T11:31:00', GENV);
+		assert.match(row(o, 'A').說明, /Gemini 暫停使用到 2026-12-21 17:31（設定有誤，請確認 \.env 的 GEMINI_API_KEY/);
+		gm.rule = null;
+		const n = gm.calls.length;
+		await dexec('2026-12-21T17:00:00', GENV);
+		assert.equal(gm.calls.length, n);
+		await dexec('2026-12-21T17:32:00', GENV);
+		assert(fs.existsSync(`${base}/A/draft-v1.txt`) && fs.existsSync(`${base}/B/draft-v1.txt`));
+	},
+	async '🔄 和修改意見：先暫停，AI 重寫後在同一則論壇貼文貼新版本；最多 3 次；沒設定 AI 照舊說明'() {
+		put('A');
+		await submitted();
+		react(review('A'), '✅');
+		await dsync('2026-12-21T09:37:00', GENV);
+		assert.equal(st('A').review.approved, 1);
+		react(review('A'), '🔄');
+		await dsync('2026-12-21T09:42:00', GENV);
+		assert.equal(said(/收到 🔄，AI 會換一種寫法（第 1 次，最多 3 次）/), 1);
+		assert.equal(said(/AI 已重寫（存成 draft-v1\.txt/), 1);
+		assert.equal(st('A').review.version, 2);
+		assert.equal(st('A').review.approved, null);
+		assert.equal(caption(review('A')), '測試文案 😀（新寫法）\n#標籤');
+		assert(gm.calls[0].prompt.startsWith('請把下面的貼文換一種語氣'));
+		assert.equal(threadOf('A').id, review('A').channel_id);
+		say('改短一點', review('A'));
+		await dsync('2026-12-21T09:47:00', GENV);
+		assert(gm.calls[1].prompt.includes('使用者的意見：改短一點'));
+		assert.equal(st('A').review.version, 3);
+		say('再活潑一點', review('A'));
+		await dsync('2026-12-21T09:52:00', GENV);
+		assert.equal(st('A').review.version, 4);
+		say('最後一次', review('A'));
+		await dsync('2026-12-21T09:57:00', GENV);
+		assert.equal(said(/已經請 AI 重寫 3 次，達到上限/), 1);
+		assert.equal(gm.calls.length, 3);
+		assert.equal(st('A').review.version, 4);
+		put('B');
+		await submitted('2026-12-21T10:30:00');
+		react(review('B'), '🔄');
+		await dsync('2026-12-21T10:37:00');
+		assert.equal(said(/🔄 需要 AI 寫文案，這個功能還沒啟用/), 1);
+	},
+	async 'AI 改寫改了日期或網址就不採用，這篇維持暫停；額度用完時保留要求，之後自動重寫'() {
+		put('A', { text: '12/28 在桐林見 https://x.com\n#標籤' });
+		await submitted();
+		react(review('A'), '✅');
+		await dsync('2026-12-21T09:37:00', GENV);
+		gm.rule = () => ({ caption: '在桐林見\n#標籤' });
+		say('換個說法', review('A'));
+		await dsync('2026-12-21T09:42:00', GENV);
+		assert.equal(gm.calls.length, 2);
+		assert.equal(said(/AI 沒有換成新的文案：改寫的結果不符合規則（日期、時間或網址和原本的不同）/), 1);
+		assert.equal(st('A').review.version, 1);
+		assert.equal(st('A').review.approved, null);
+		await dexec(MON, GENV);
+		assert.equal(cnt(FEED), 0, '暫停的不發布');
+		gm.rule = () => [429, { error: { message: 'quota' } }];
+		say('再換一次', review('A'));
+		await dsync('2026-12-21T12:42:00', GENV);
+		assert.equal(said(/AI 暫時無法重寫/), 1);
+		await dsync('2026-12-21T12:47:00', GENV);
+		assert.equal(said(/AI 暫時無法重寫|Gemini 暫停使用到/), 1, '只說明一次');
+		gm.rule = () => ({ caption: '12/28 在桐林見，換個說法 https://x.com\n#標籤' });
+		await dsync('2026-12-21T13:47:00', GENV);
+		assert.equal(st('A').review.version, 2);
+		assert.equal(said(/AI 已重寫/), 1);
+	},
+	async 'AI 寫的貼文通過後又改了 note.txt：重寫初稿並重新送審，原本的通過失效'() {
+		put('A', { text: null, files: { 'note.txt': NOTE_FULL } });
+		await submitted(undefined, GENV);
+		react(review('A'), '✅');
+		await dsync('2026-12-21T09:37:00', GENV);
+		assert.equal(st('A').review.approved, 1);
+		edit('A', 'note.txt', NOTE_FULL.replace('螢火蟲', '螢火蟲和青蛙'));
+		await dexec('2026-12-21T10:30:00', GENV);
+		assert.equal(gm.calls.length, 2);
+		assert(gm.calls[1].prompt.includes('青蛙'));
+		assert.equal(st('A').review.version, 2);
+		assert.equal(st('A').review.draft, 'draft-v2.txt');
+		assert.equal(st('A').review.approved, null);
+	},
+	async 'AI 寫的貼文再按 🔄：新版本用重寫的草稿，之後的檢查不會換回初稿'() {
+		put('A', { text: null, files: { 'note.txt': NOTE_FULL } });
+		await submitted(undefined, GENV);
+		react(review('A'), '🔄');
+		await dsync('2026-12-21T09:37:00', GENV);
+		assert.equal(st('A').review.draft, 'draft-v2.txt');
+		assert.match(draftOf('A', 2), /（新寫法）\n#北溝復麗/);
+		assert.match(review('A').content, /AI 從 note\.txt 整理|第 2 版/);
+		await dexec('2026-12-21T10:30:00', GENV);
+		await dsync('2026-12-21T10:32:00', GENV);
+		assert.equal(st('A').review.version, 2, '沒有換回初稿重新送審');
+		assert.equal(caption(review('A')), draftOf('A', 2));
+		assert.equal(gm.calls.length, 2);
+	},
+	async 'note.txt 剛改過 5 分鐘內先不請 AI 寫'() {
+		put('A', { text: null, files: { 'note.txt': NOTE_FULL } });
+		const t = T('2026-12-21T09:28:00') / 1000;
+		fs.utimesSync(base + '/A/note.txt', t, t);
+		await dexec('2026-12-21T09:30:00', GENV);
+		assert.equal(gm.calls.length, 0);
+		await dexec('2026-12-21T10:30:00', GENV);
+		assert.equal(gm.calls.length, 1);
+	},
+	async '等待中的重寫要求，遇到新版本（例如用「全文：」換過）就作廢，不會改到新版'() {
+		put('A');
+		await submitted();
+		gm.rule = () => [429, { error: { message: 'quota' } }];
+		say('換個說法', review('A'));
+		await dsync('2026-12-21T09:37:00', GENV);
+		say('全文：我自己寫的文案', review('A'));
+		await dsync('2026-12-21T09:42:00', GENV);
+		assert.equal(st('A').review.version, 2);
+		gm.rule = null;
+		await dsync('2026-12-21T10:42:00', GENV);
+		assert.equal(gm.calls.length, 1);
+		assert.equal(st('A').review.version, 2);
+		assert(!st('A').ai.request);
+	},
+	// ---------- Codex 審查步驟 5 後補上的情境 ----------
+	async '上傳期間按 🔄，發布前最後確認擋下，不發舊文案'() {
+		put('A');
+		await submitted();
+		react(review('A'), '✅');
+		await dsync('2026-12-21T09:37:00', GENV);
+		rule = (k) => {
+			if (k === 'POST IG/media') react(review('A'), '🔄');
+		};
+		await dexec(MON, GENV);
+		rule = null;
+		assert.equal(cnt(FEED), 0);
+	},
+	async '重寫達到上限後再提出修改，也先暫停，不照舊文案發布'() {
+		put('A');
+		await submitted();
+		setStatus('A', (s) => (s.ai = { rewrites: 3 }));
+		react(review('A'), '✅');
+		await dsync('2026-12-21T09:37:00', GENV);
+		assert.equal(st('A').review.approved, 1);
+		say('報名地點寫錯了', review('A'));
+		await dsync('2026-12-21T09:42:00', GENV);
+		assert.equal(said(/達到上限，這次沒有重寫。這篇先暫停/), 1);
+		await dexec(MON, GENV);
+		assert.equal(cnt(FEED), 0);
+		assert.equal(gm.calls.length, 0);
+	},
+	async '等 AI 重寫期間改動圖示也不解除暫停，不發舊文案'() {
+		put('A');
+		await submitted();
+		react(review('A'), '✅');
+		await dsync('2026-12-21T09:37:00', GENV);
+		gm.rule = () => [429, { error: { message: 'quota' } }];
+		say('換個說法', review('A'));
+		await dsync('2026-12-21T09:42:00', GENV);
+		unreact(review('A'), '✅');
+		await dsync('2026-12-21T09:47:00', GENV);
+		react(review('A'), '✅');
+		await dsync('2026-12-21T09:52:00', GENV);
+		assert.equal(st('A').review.approved, null);
+		await dexec(MON, GENV);
+		assert.equal(cnt(FEED), 0);
+	},
+	async 'AI 補上的最晚發布時間，部分發布後補發時照樣使用'() {
+		const name = '[指定 2026-12-22] A';
+		put(name, { text: null, files: { 'note.txt': '12/22 下午一點報名截止的導覽活動。' } });
+		gm.rule = () => ({ ...DRAFT_OK, type: '宣傳', topic: '導覽', date: '2026-12-26', time: '09:00', place: '桐林', deadline: '2026-12-22 13:00' });
+		await exec('2026-12-21T09:30:00', GENV);
+		approve(name);
+		rule = (k) => k === PUB && [400, { error: { message: 'x', code: 9 } }];
+		await exec('2026-12-22T12:30:00', GENV);
+		rule = null;
+		assert.equal(cnt(FEED), 1);
+		const o = await exec('2026-12-22T13:30:00', GENV);
+		assert.equal(cnt(PUB), 1);
+		assert.equal(row(o, name).狀態, '部分發布（已逾期）');
+	},
+	async 'Gemini 連線失敗暫停 15 分鐘，不會每次都重試'() {
+		put('A', { text: null, files: { 'note.txt': NOTE_FULL } });
+		gm.rule = () => 'drop';
+		await dexec('2026-12-21T09:30:00', GENV);
+		await dexec('2026-12-21T09:40:00', GENV);
+		assert.equal(gm.calls.length, 1);
+		gm.rule = null;
+		await dexec('2026-12-21T09:46:00', GENV);
+		assert.equal(gm.calls.length, 2);
+		assert(fs.existsSync(`${base}/A/draft-v1.txt`));
+	},
+	async 'AI 改寫只改了完整日期的「日」也不採用'() {
+		put('A', { text: '2027-01-16 在桐林見\n#標籤' });
+		await submitted();
+		gm.rule = () => ({ caption: '2027-01-19 在桐林見，換個說法\n#標籤' });
+		say('換個說法', review('A'));
+		await dsync('2026-12-21T09:37:00', GENV);
+		assert.equal(st('A').review.version, 1);
+		assert.equal(said(/日期、時間或網址和原本的不同/), 1);
+	},
+	async '寫初稿期間另一篇的 note.txt 被改：那篇這次不寫，下次用新內容寫'() {
+		put('A', { text: null, files: { 'note.txt': NOTE_FULL } });
+		put('B', { text: null, files: { 'note.txt': NOTE_FULL.replace('桐林社區', '甲寅社區') } });
+		gm.rule = (p) => {
+			if (p.includes('地點：桐林社區')) fs.writeFileSync(`${base}/B/note.txt`, NOTE_FULL.replace('桐林社區', '吉峰社區'));
+		};
+		await dexec('2026-12-21T09:30:00', GENV);
+		assert.equal(gm.calls.length, 1);
+		assert(!fs.existsSync(`${base}/B/draft-v1.txt`));
+		gm.rule = null;
+		await dexec('2026-12-21T10:30:00', GENV);
+		assert.match(draftOf('B'), /吉峰社區/);
+	},
+	async '宣傳的時間寫在重點裡：AI 補上時間並列出請你確認'() {
+		put('A', { text: null, files: { 'note.txt': '類型：宣傳\n主題：導覽\n日期和時間：2027-01-16\n地點：桐林\n重點：早上九點集合\n最晚發布時間：2027-01-14 18:00' } });
+		gm.rule = () => ({ ...DRAFT_OK, date: '2027-01-16', time: '09:00' });
+		await dexec('2026-12-21T09:30:00', GENV);
+		assert.match(draftOf('A'), /📅 時間：1\/16（六） 09:00/);
+		assert.deepEqual(st('A').ai.guessed, ['日期和時間']);
+	},
+	async 'AI 寫好初稿的同一次檢查就送審（不用等 5 分鐘）'() {
+		const name = '[指定 2027-12-31] A';
+		put(name, { text: null, files: { 'note.txt': NOTE_FULL.replace('2027-01-14 18:00', '2027-12-31 18:00') } });
+		const realNow = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 19);
+		await dexec(realNow, GENV);
+		assert(fs.existsSync(`${base}/${name}/draft-v1.txt`));
+		assert.equal(st(name).review.version, 1);
 	},
 	async '正式模式缺 token 會報錯'() {
 		await assert.rejects(() => exec(MON, { META_PAGE_TOKEN: '' }));
@@ -2691,6 +3032,7 @@ server.listen(0, '127.0.0.1', async () => {
 		calls = [];
 		rule = null;
 		resetDiscord();
+		gm = { calls: [], rule: null };
 		convertRule = null;
 		try {
 			await t();

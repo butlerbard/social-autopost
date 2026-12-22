@@ -14,7 +14,7 @@ const node = (id, name, type, typeVersion, position, parameters, extra = {}) => 
 });
 const codeNode = (id, name, position, jsCode, extra) =>
 	node(id, name, 'code', 2, position, { mode: 'runOnceForAllItems', language: 'javaScript', jsCode }, extra);
-// main.js 用在三個節點，只有 STEP 不同；discord.js 放在「開始執行」之前，裡面的常數才能使用
+// main.js 用在三個節點，只有 STEP 不同；discord.js、ai.js 放在「開始執行」之前，裡面的常數才能使用
 const mainCode = (step) => {
 	const marker = "const STEP = 'publish';";
 	const start = '// ---------- 開始執行 ----------';
@@ -22,7 +22,7 @@ const mainCode = (step) => {
 	if (source.split(marker).length !== 2 || source.split(start).length !== 2) {
 		throw new Error('main.js 找不到 STEP 設定或「開始執行」');
 	}
-	return `${source.replace(marker, `const STEP = '${step}';`).replace(start, () => `${code('discord.js')}\n\n${start}`)}\n\n${code('jpeg.js')}`;
+	return `${source.replace(marker, `const STEP = '${step}';`).replace(start, () => `${code('discord.js')}\n\n${code('ai.js')}\n\n${start}`)}\n\n${code('jpeg.js')}`;
 };
 // 轉檔的任何一步出錯都要繼續走到「完成送審」，由它判斷哪一篇失敗
 const keepGoing = { onError: 'continueRegularOutput', alwaysOutputData: true };

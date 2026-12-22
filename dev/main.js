@@ -49,6 +49,11 @@ const MAX_DISCORD_CALLS = 150; // 每次執行最多呼叫 Discord 的次數，�
 const MAX_DISCORD_SENDS = 10; // 每次執行最多送出的通知和回覆
 const MAX_REVIEW_SENDS = 5; // 每次執行最多貼出的送審訊息
 const MAX_PREVIEW_SIZE = 24 * 1024 * 1024; // Discord 一則訊息最多 25MiB
+const AI_FILE = path.join(ROOT, '.ai.json'); // Gemini 額度用完或設定錯誤時，暫停到什麼時候
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const MAX_AI_CALLS = 4; // 每次執行最多呼叫 Gemini 的次數
+const MAX_AI_FAILS = 3; // 同一份 note.txt 寫失敗幾次就停下，改了 note.txt 才再試
+const MAX_REWRITES = 3; // 每篇最多請 AI 重寫幾次（🔄 和修改意見）
 const LOCK_WAIT_TRIES = 48; // 發布檢查遇到鎖時，每 5 秒再試一次，最多 4 分鐘
 
 // ---------- note.txt 範本：系統產生的檔案是唯一的格式 ----------
@@ -138,6 +143,9 @@ function readConfig() {
 		discord.state = isValid ? 'on' : 'invalid';
 	}
 	config.discord = discord;
+	// Gemini 寫文案：沒填 GEMINI_API_KEY 就不使用 AI，只有 note.txt 的資料夾會停下來
+	const key = String($env.GEMINI_API_KEY || '').trim();
+	config.ai = { key, model: String($env.GEMINI_MODEL || '').trim() || DEFAULT_GEMINI_MODEL, on: Boolean(key) };
 	return config;
 }
 
@@ -391,6 +399,8 @@ function newPost(name, dir) {
 		draft: '', // 使用中的 draft-vN.txt；空白表示用 text.txt
 		hasNote: false,
 		note: null, // note.txt 讀出的項目，給寫文案的步驟使用
+		isAiPost: false, // 只有 note.txt，文案由 AI 寫
+		needsAi: false, // 這次檢查要請 AI 寫初稿
 		expiresAt: Infinity,
 		unchanged: false, // 目前的素材是否和送審副本相同
 		isSettling: false, // 檔案剛更新，稍後再看
@@ -445,7 +455,7 @@ function readNoteTime(value, withTime = true) {
 }
 
 // 讀取 note.txt。只認範本的「項目：內容」；沒有項目名稱的文字和不認識的項目都當成重點
-// needsAll：沒有 text.txt，要交給 AI 寫文案，所以檢查類型對應的必填項目
+// needsAll：沒有 text.txt，要交給 AI 寫文案，所以列出類型對應的必填項目中缺少或看不懂的（missing）
 function readNote(text, needsAll) {
 	if (text.includes('\uFFFD')) {
 		return { problem: 'note.txt 不是 UTF-8 編碼，請用記事本另存成 UTF-8' };
@@ -486,9 +496,7 @@ function readNote(text, needsAll) {
 		const missing = type
 			? NOTE_REQUIRED[type].filter((label) => isMissing[label])
 			: ['類型', ...['主題', '重點'].filter((label) => isMissing[label])];
-		if (missing.length) {
-			return { problem: `note.txt 缺少或看不懂：${missing.join('、')}，請照「${EXAMPLE_NAME}」裡的 note.txt 填寫` };
-		}
+		return { fields, missing, expiresAt: limit ? limit.time : undefined };
 	} else if (!limits.length) {
 		return values['類型'].some((value) => value.includes('宣傳'))
 			? { problem: 'note.txt 的類型是宣傳，必須填寫「最晚發布時間」' }
@@ -525,11 +533,6 @@ function loadPost(name, dir) {
 		const text = post.hasText ? sha256(fs.readFileSync(path.join(dir, 'text.txt'))) : undefined;
 		post.draft = review.source && review.source['text.txt'] === text ? review.draft : '';
 	}
-	// 已發出其中一個平台後，總覽顯示當時的文案
-	const captionFile = isStarted(post) && files.includes('published.txt') ? 'published.txt' : post.draft || 'text.txt';
-	if (files.includes(captionFile)) {
-		post.caption = readText(path.join(dir, captionFile)).trim();
-	}
 	post.photos = files
 		.filter((file) => /\.(jpe?g|png|heic|heif)$/i.test(file) && !file.startsWith('.'))
 		.sort((a, b) => a.localeCompare(b, 'zh-Hant', { numeric: true }));
@@ -537,10 +540,25 @@ function loadPost(name, dir) {
 
 	post.tag = readTag(name);
 	post.hasNote = files.includes('note.txt');
-	const note = post.hasNote ? readNote(readText(path.join(dir, 'note.txt')), !post.hasText && !post.draft) : {};
+	// 沒有 text.txt、只有 note.txt：文案由 AI 寫（已開始發布的照舊用當時的文案）
+	const isAiNote = post.hasNote && !post.hasText;
+	post.isAiPost = isAiNote && !isStarted(post);
+	const noteContent = post.hasNote ? fs.readFileSync(path.join(dir, 'note.txt')) : null;
+	const note = post.hasNote ? readNote(noteContent.toString('utf8').replace(/^\uFEFF/, ''), isAiNote) : {};
+	let noteProblem = note.problem || '';
 	post.note = note.fields || null;
 	post.expiresAt = note.expiresAt || Infinity;
-	post.materialProblem = post.tag.problem || note.problem || '';
+	if (post.isAiPost && !noteProblem) {
+		noteProblem = applyAi(post, files, sha256(noteContent), note);
+	} else if (isAiNote) {
+		applyApprovedDeadline(post);
+	}
+	// 已發出其中一個平台後，總覽顯示當時的文案
+	const captionFile = isStarted(post) && files.includes('published.txt') ? 'published.txt' : post.draft || 'text.txt';
+	if (files.includes(captionFile)) {
+		post.caption = readText(path.join(dir, captionFile)).trim();
+	}
+	post.materialProblem = post.tag.problem || noteProblem;
 	return post;
 }
 
@@ -578,8 +596,8 @@ function findProblem(post) {
 		return post.materialProblem;
 	}
 	if (!post.caption) {
-		if (post.hasNote && !post.hasText) {
-			return 'note.txt 已填好，但 AI 寫文案還沒開放，目前請另外放 text.txt';
+		if (post.isAiPost) {
+			return describeAiWaiting(post);
 		}
 		if (!post.hasNote && !post.hasText && post.photos.length) {
 			return `缺少 note.txt，請照「${EXAMPLE_NAME}」裡的 note.txt 填寫`;
@@ -744,7 +762,8 @@ function isApproved(post) {
 	if (config.discord.state === 'off' || isStarted(post)) {
 		return true;
 	}
-	return Boolean(discord) && Boolean(discord.threadId) && discord.version === review.version && discord.decision === 'approve';
+	return Boolean(discord) && Boolean(discord.threadId) && discord.version === review.version && discord.decision === 'approve'
+		&& !hasPendingRewrite(post);
 }
 
 // 每週的貼文只在當週有效；所有貼文都不能超過最晚發布時間
@@ -1451,6 +1470,9 @@ async function run(config, now) {
 	notes.push(...ensureExample());
 	const added = addMissingNotes(listPosts(ROOT));
 	notes.push(...added.map((name) => `「${name}」已放入空白的 note.txt`));
+	if (!config.dryRun && config.ai.on) {
+		notes.push(...await writeFirstDrafts(listPosts(ROOT), now));
+	}
 	const posts = listPosts(ROOT);
 	const donePosts = listPosts(DONE_DIR);
 	markDuplicates(posts, donePosts);

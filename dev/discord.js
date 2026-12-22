@@ -422,11 +422,13 @@ function changeDecision(post, chosen, state, now) {
 	const decisive = [EMOJIS.approve, EMOJIS.skip, EMOJIS.reject].filter((emoji) => chosen.has(emoji));
 	// 讀不到回覆而暫停的：暫停後第一次讀到的圖示只當基準，之後 ✅ ⏭️ ❌ 有變化才解除
 	let isHoldChanged = false;
+	// 還在等 AI 重寫的，圖示怎麼變都不解除暫停
+	const isWaitingRewrite = hasPendingRewrite(post);
 	if (discord.hold) {
 		if (typeof discord.holdBase !== 'string') {
 			discord.holdBase = decisive.join('');
 			isHoldChanged = true;
-		} else if (discord.holdBase !== decisive.join('')) {
+		} else if (discord.holdBase !== decisive.join('') && !isWaitingRewrite) {
 			delete discord.hold;
 			delete discord.holdBase;
 			isHoldChanged = true;
@@ -461,12 +463,14 @@ function changeDecision(post, chosen, state, now) {
 			replies.push('已撤回通過，這篇不會發布。');
 		}
 	}
-	if (added.includes(EMOJIS.redo)) {
-		replies.push(`🔄 需要 AI 寫文案，這個功能還沒啟用。${FULL_TEXT_HINT}`);
-	}
 	discord.seen = [...chosen].sort();
 	discord.decision = decision;
-	if (isDirty) {
+	// 🔄 請 AI 換一種寫法：暫停這篇並記下要求，和已讀的圖示一起存檔，中斷時不會漏掉
+	const isRedo = added.includes(EMOJIS.redo) && !isStarted(post);
+	if (isRedo) {
+		replies.push(markRewrite(post, 'redo', ''));
+	}
+	if (isDirty || isRedo) {
 		saveStatus(post);
 	}
 	for (const text of replies) {
@@ -712,7 +716,7 @@ function handleThreadMessage(message, threadId, group, context) {
 	} else {
 		const full = /^\s*全文\s*[：:]/.exec(content);
 		if (!full) {
-			answer(`依意見重寫需要 AI 寫文案，這個功能還沒啟用。${FULL_TEXT_HINT}`);
+			reply(requestRewrite(post, 'opinion', content.trim().slice(0, 1000)));
 			return;
 		}
 		reply(replyWithFullText(post, content.slice(full[0].length).trim(), now));
@@ -931,12 +935,14 @@ function buildReview(post, copy, marker) {
 	const lines = [
 		`📝 **送審：${post.name}**（第 ${review.version} 版）`,
 		`預定發布：${when}`,
+		...describeGuessed(post),
 		...(post.expiresAt < Infinity ? [`最晚發布：${formatTime(post.expiresAt)}`] : []),
 		`照片：${photos.length} 張${files.length < photos.length ? `（檔案太大，只附前 ${files.length} 張，其餘請到資料夾查看）` : ''}`,
 		'⚠️ **通過表示照片已取得公開同意**',
 		'',
-		'✅ 通過　⏭️ 這次不發　❌ 放棄這版　🔄 換語氣（AI 尚未啟用）',
-		'要換文案：在這則論壇貼文裡輸入「全文：」，再貼上完整文案',
+		...(config.ai.on
+			? ['✅ 通過　⏭️ 這次不發　❌ 放棄這版　🔄 請 AI 換一種寫法', `要改文案：在這則論壇貼文裡輸入修改意見，AI 會重寫（最多 ${MAX_REWRITES} 次）；或輸入「全文：」，再貼上完整文案`]
+			: ['✅ 通過　⏭️ 這次不發　❌ 放棄這版　🔄 換語氣（AI 尚未啟用）', '要換文案：在這則論壇貼文裡輸入「全文：」，再貼上完整文案']),
 		...(isNewThread ? [] : ['（這是最新版，之前的送審訊息已失效，請在這則按圖示）']),
 		...(discord && discord.lost ? ['（原本的送審訊息不見了，這是重新貼出的）'] : []),
 		marker,
@@ -1269,6 +1275,11 @@ async function syncDiscord(config, now, mode) {
 		ok = true;
 		if (mode === 'full') {
 			try {
+				await runAiRequests(posts, now, state);
+			} catch (error) {
+				notes.push(`AI 重寫時發生錯誤：${error.message}`);
+			}
+			try {
 				await sendAll(call, config, posts, donePosts, now, state, fix, forum);
 			} catch (error) {
 				state.sendError = error.message;
@@ -1301,7 +1312,7 @@ async function confirmApproval(config, post, now) {
 	}
 	const { review, discord } = post.status;
 	if (config.discord.state !== 'on' || !discord || !isDiscordId(discord.threadId) || !isDiscordId(discord.messageId)
-		|| discord.version !== review.version || discord.hold) {
+		|| discord.version !== review.version || discord.hold || hasPendingRewrite(post)) {
 		return false;
 	}
 	let state;
@@ -1322,7 +1333,9 @@ async function confirmApproval(config, post, now) {
 		// 讀圖示前後各確認一次沒有新訊息，讀圖示期間換文案也不會發出舊版
 		if (await isQuiet()) {
 			const { chosen } = await readChosen(call, config, discord.threadId, discord.messageId);
-			isConfirmed = chosen.has(EMOJIS.approve) && !chosen.has(EMOJIS.skip) && !chosen.has(EMOJIS.reject) && await isQuiet();
+			// 有 🔄 表示要換寫法（可能是上傳期間才按的），這次不發
+			isConfirmed = chosen.has(EMOJIS.approve) && !chosen.has(EMOJIS.skip) && !chosen.has(EMOJIS.reject) && !chosen.has(EMOJIS.redo)
+				&& await isQuiet();
 		}
 	} catch (error) {
 		isConfirmed = false;
