@@ -411,7 +411,7 @@ function approvedText(post, now) {
 	return `已通過，預計 ${describeDate(schedule.date)} 發布。`;
 }
 
-const FULL_TEXT_HINT = '要換文案，請在這則論壇貼文裡輸入「全文：」，再貼上完整文案。';
+const ABANDONED_HINT = '這篇已放棄（❌），這次沒有處理。要用這篇，請先取消 ❌。';
 
 // chosen：使用者本人目前按的圖示。每次都依目前的圖示決定通過與否，只有決定改變時才回覆
 function changeDecision(post, chosen, state, now) {
@@ -431,6 +431,19 @@ function changeDecision(post, chosen, state, now) {
 		} else if (discord.holdBase !== decisive.join('') && !isWaitingRewrite) {
 			delete discord.hold;
 			delete discord.holdBase;
+			isHoldChanged = true;
+		}
+	}
+	// 只按 ❌（放棄貼文）：不會發布，所以解除暫停，排隊中的 AI 重寫要求也取消，不呼叫 Gemini
+	const isAbandon = decisive.length === 1 && decisive[0] === EMOJIS.reject && !isStarted(post);
+	if (isAbandon) {
+		if (discord.hold) {
+			delete discord.hold;
+			delete discord.holdBase;
+			isHoldChanged = true;
+		}
+		if (isValidAi(post.status.ai) && post.status.ai.request) {
+			delete post.status.ai.request;
 			isHoldChanged = true;
 		}
 	}
@@ -458,16 +471,22 @@ function changeDecision(post, chosen, state, now) {
 			}
 			replies.push('好的，這次不發，素材留到之後的週次。之後要發布時，請取消 ⏭️ 再按 ✅。');
 		} else if (decision === 'reject') {
-			replies.push(`已放棄這版文案，素材保留。${FULL_TEXT_HINT}`);
+			replies.push(isStarted(post)
+				? '這篇已經開始發布，無法放棄。已公開的貼文要刪除，請到 FB、IG 自行刪除。'
+				: '已放棄這篇，不會排程也不會發布，素材保留在資料夾。要恢復請取消 ❌。');
 		} else if (decision === '' && before === 'approve') {
 			replies.push('已撤回通過，這篇不會發布。');
+		} else if (decision === '' && before === 'reject') {
+			replies.push('已恢復這篇，回到待審核（素材有修改的話，會貼出新版本重新送審）。要發布請按 ✅。');
 		}
 	}
 	discord.seen = [...chosen].sort();
 	discord.decision = decision;
 	// 🔄 請 AI 換一種寫法：暫停這篇並記下要求，和已讀的圖示一起存檔，中斷時不會漏掉
 	const isRedo = added.includes(EMOJIS.redo) && !isStarted(post);
-	if (isRedo) {
+	if (isRedo && isAbandoned(post)) {
+		replies.push(ABANDONED_HINT);
+	} else if (isRedo) {
 		replies.push(markRewrite(post, 'redo', ''));
 	}
 	if (isDirty || isRedo) {
@@ -699,6 +718,11 @@ function handleThreadMessage(message, threadId, group, context) {
 	const isCurrent = isDiscordId(discord.messageId) && discord.version === review.version
 		&& compareId(message.id, discord.messageId) > 0 && !(reference && reference !== discord.messageId && (discord.old || []).includes(reference));
 	const isDone = isStarted(post);
+	if (isCurrent && isAbandoned(post)) {
+		// 放棄的貼文不會發布：不暫停、不請 AI 重寫、不換文案（不用掉重寫次數）
+		answer(ABANDONED_HINT);
+		return;
+	}
 	if (!content.trim() && !(message.attachments || []).length) {
 		if (isCurrent && !isDone) {
 			// 讀不到使用者對這篇的回覆，不能假設沒有要修改：先暫停，重新按圖示或回覆後解除
@@ -941,8 +965,8 @@ function buildReview(post, copy, marker) {
 		'⚠️ **通過表示照片已取得公開同意**',
 		'',
 		...(config.ai.on
-			? ['✅ 通過　⏭️ 這次不發　❌ 放棄這版　🔄 請 AI 換一種寫法', `要改文案：在這則論壇貼文裡輸入修改意見，AI 會重寫（最多 ${MAX_REWRITES} 次）；或輸入「全文：」，再貼上完整文案`]
-			: ['✅ 通過　⏭️ 這次不發　❌ 放棄這版　🔄 換語氣（AI 尚未啟用）', '要換文案：在這則論壇貼文裡輸入「全文：」，再貼上完整文案']),
+			? ['✅ 通過　⏭️ 這次不發　❌ 放棄貼文　🔄 請 AI 換一種寫法', `要改文案：在這則論壇貼文裡輸入修改意見，AI 會重寫（最多 ${MAX_REWRITES} 次）；或輸入「全文：」，再貼上完整文案`]
+			: ['✅ 通過　⏭️ 這次不發　❌ 放棄貼文　🔄 換語氣（AI 尚未啟用）', '要換文案：在這則論壇貼文裡輸入「全文：」，再貼上完整文案']),
 		...(isNewThread ? [] : ['（這是最新版，之前的送審訊息已失效，請在這則按圖示）']),
 		...(discord && discord.lost ? ['（原本的送審訊息不見了，這是重新貼出的）'] : []),
 		marker,
@@ -1068,7 +1092,7 @@ function desiredTag(post, now, isDone) {
 		|| (discord && review && discord.failedVersion === review.version)) {
 		return FORUM_TAGS.attention;
 	}
-	if (label === '已過期' || (isCurrent && ['skip', 'reject'].includes(discord.decision))) {
+	if (label === '已過期' || label === '已放棄' || (isCurrent && ['skip', 'reject'].includes(discord.decision))) {
 		return FORUM_TAGS.skipped;
 	}
 	return isApproved(post) ? FORUM_TAGS.approved : FORUM_TAGS.pending;

@@ -1360,15 +1360,87 @@ const tests = {
 		await dexec('2027-01-04T12:30:00');
 		assert(isDone('A'));
 	},
-	async '❌ 放棄這版：不發布並說明怎麼換文案'() {
+	async '❌ 放棄貼文：不排程、不發布、不提醒，讓出這一週；取消 ❌ 恢復待審核並重新排程'() {
 		put('A');
+		put('B');
 		await submitted();
-		react(review('A'), '❌');
+		const m = review('A');
+		react(m, '❌');
 		await dsync('2026-12-21T09:37:00');
-		const o = await dexec(MON);
+		assert.equal(said(/已放棄這篇，不會排程也不會發布.*取消 ❌/), 1);
+		let o = await dexec('2026-12-21T10:30:00');
+		assert.equal(row(o, 'A').狀態, '已放棄');
+		assert.match(row(o, 'A').說明, /要恢復請在論壇貼文取消 ❌/);
+		assert.equal(row(o, 'A').審核狀態, '已放棄（第 1 版）');
+		assert.equal(st('A').schedule.week, '');
+		assert.equal(st('B').schedule.week, '2026-12-28');
+		assert(o[0].json.rows.some((r) => r.狀態 === '缺素材' && r.預定日期 === '2026-12-21'), '讓出的週次沒有其他貼文時標示缺素材');
+		await dsync('2026-12-21T10:37:00');
+		assert.deepEqual(tagOf('A'), ['不發佈']);
+		await dexec(MON);
+		await dsync('2026-12-21T12:32:00');
 		assert.equal(calls.length, 0);
-		assert.match(row(o, 'A').審核狀態, /已退回/);
-		assert.equal(said(/已放棄這版文案.*全文：/), 1);
+		assert.equal(said(/「A」.*還沒通過審核/), 0);
+		unreact(m, '❌');
+		await dsync('2026-12-21T12:37:00');
+		assert.equal(said(/已恢復這篇，回到待審核/), 1);
+		o = await dexec('2026-12-21T13:30:00');
+		assert.equal(row(o, 'A').狀態, '待審核');
+		assert.equal(st('A').schedule.week, '2026-12-21');
+		react(m, '✅');
+		await dsync('2026-12-21T13:37:00');
+		assert.equal(st('A').review.approved, 1);
+		assert.deepEqual(tagOf('A'), ['已通過']);
+	},
+	async '放棄後輸入意見、「全文：」或按 🔄 都不處理也不呼叫 AI；素材改了不重新送審，取消 ❌ 才送新版本'() {
+		put('A');
+		await submitted('2026-12-21T09:30:00', GENV);
+		const m = review('A');
+		react(m, '❌');
+		await dsync('2026-12-21T09:37:00', GENV);
+		say('改短一點', m);
+		say('全文：新的文案', m);
+		react(m, '🔄');
+		await dsync('2026-12-21T09:42:00', GENV);
+		assert.equal(said(/這篇已放棄（❌），這次沒有處理/), 3);
+		assert.equal(gm.calls.length, 0);
+		assert(!st('A').ai || !st('A').ai.rewrites, '不用掉重寫次數');
+		assert(!fs.existsSync(base + '/A/draft-v1.txt'));
+		assert.equal(st('A').discord.decision, 'reject');
+		fs.writeFileSync(base + '/A/text.txt', '改過的文案');
+		settle('A');
+		let o = await dexec('2026-12-21T10:30:00', GENV);
+		await dsync('2026-12-21T10:32:00', GENV);
+		assert.equal(st('A').review.version, 1, '放棄中素材改了不送新版本');
+		assert.equal(row(o, 'A').狀態, '已放棄');
+		assert.match(row(o, 'A').說明, /素材有修改/);
+		unreact(m, '❌');
+		unreact(m, '🔄');
+		await dsync('2026-12-21T10:37:00', GENV);
+		assert.equal(said(/已恢復這篇/), 1);
+		await dexec('2026-12-21T11:30:00', GENV);
+		await dsync('2026-12-21T11:32:00', GENV);
+		assert.equal(st('A').review.version, 2);
+		assert.equal(gm.calls.length, 0);
+	},
+	async '有排隊中的 AI 重寫要求時按 ❌：取消要求，之後不呼叫 Gemini'() {
+		put('A');
+		await submitted('2026-12-21T09:30:00', GENV);
+		const m = review('A');
+		gm.rule = () => [429, { error: { message: 'quota' } }];
+		say('改短一點', m);
+		await dsync('2026-12-21T09:37:00', GENV);
+		assert.equal(gm.calls.length, 1);
+		assert(st('A').ai.request);
+		gm.rule = null;
+		react(m, '❌');
+		await dsync('2026-12-21T09:42:00', GENV);
+		assert(!st('A').ai.request);
+		assert.equal(st('A').discord.decision, 'reject');
+		assert(!st('A').discord.hold);
+		await dsync('2026-12-21T11:42:00', GENV);
+		assert.equal(gm.calls.length, 1, '額度恢復後也不重寫');
+		assert.deepEqual(tagOf('A'), ['不發佈']);
 	},
 	async '回覆「全文：」換文案：不改 text.txt，新版本重新送審，舊訊息失效'() {
 		put('A', { photos: 2 });

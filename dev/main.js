@@ -760,6 +760,12 @@ function isStopped(post) {
 	return (post.status.attempts || 0) >= MAX_ATTEMPTS;
 }
 
+// 在最新一版按了 ❌（放棄貼文）：不排程、不送審，素材改了也不重新送審，取消 ❌ 才恢復
+function isAbandoned(post) {
+	const { review, discord } = post.status;
+	return Boolean(review) && Boolean(discord) && discord.version === review.version && discord.decision === 'reject' && !isStarted(post);
+}
+
 // 使用 Discord 時，還要有這一版在論壇的送審訊息，而且讀到的是本人的 ✅；已發出一邊的補發不受影響
 function isApproved(post) {
 	const { review, discord } = post.status;
@@ -813,6 +819,9 @@ function classify(post, now) {
 	if (isStopped(post)) {
 		return { label: '發布失敗（停止重試）', note: errors };
 	}
+	if (isAbandoned(post)) {
+		return { label: '已放棄', note: post.unchanged ? '按了 ❌，要恢復請在論壇貼文取消 ❌' : '按了 ❌；素材有修改，要恢復請在論壇貼文取消 ❌，之後會重新送審' };
+	}
 	if (post.materialProblem) {
 		return { label: '素材有問題', note: post.materialProblem };
 	}
@@ -857,8 +866,11 @@ function plan(posts, donePosts, now, config, converted = new Map()) {
 		if (schedule && schedule.week) {
 			const isOver = now >= toTime(addDays(schedule.week, 7));
 			const isBroken = post.materialProblem && !post.isSettling && now >= toTime(schedule.date, config.minutes);
+			// 放棄的貼文讓出這一週，由下一篇遞補
 			// 當週沒發出、已過期，或到了發布時間素材仍有問題：讓出這一週並重新排隊，已通過的不用重審
-			if (isOver || isBroken || now > post.expiresAt) {
+			if (isAbandoned(post)) {
+				Object.assign(schedule, { date: '', week: '' });
+			} else if (isOver || isBroken || now > post.expiresAt) {
 				if (isOver && post.unchanged && !isApproved(post)) {
 					post.missedWeek = schedule.week; // 整週都沒通過審核，通知使用者
 				}
@@ -870,7 +882,7 @@ function plan(posts, donePosts, now, config, converted = new Map()) {
 		}
 	}
 
-	const usable = active.filter((post) => !post.materialProblem && now <= post.expiresAt);
+	const usable = active.filter((post) => !post.materialProblem && now <= post.expiresAt && !isAbandoned(post));
 	const missing = [];
 	for (const slot of listSlots(now, config)) {
 		const isTaken = all.some((post) => {
@@ -1592,8 +1604,11 @@ function describeReview(post) {
 	if (isFinished(post) || isApproved(post)) {
 		return `已通過（第 ${review.version} 版）`;
 	}
+	if (isAbandoned(post)) {
+		return `已放棄（第 ${review.version} 版）`;
+	}
 	const discord = post.status.discord;
-	const decisions = { skip: '，這次不發（⏭️）', reject: '，已退回（❌），等待修改', conflict: '，圖示衝突，請只留一個', hold: '，讀不到你的回覆，暫停' };
+	const decisions = { skip: '，這次不發（⏭️）', reject: '，已放棄（❌）', conflict: '，圖示衝突，請只留一個', hold: '，讀不到你的回覆，暫停' };
 	let extra = '';
 	if (discord && discord.failedVersion === review.version) {
 		extra = `，Discord 送審訊息失敗：${discord.error}`;
