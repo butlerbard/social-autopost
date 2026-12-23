@@ -691,7 +691,12 @@ function isSameAsCopy(post) {
 }
 
 function isSettling(post, now) {
-	const targets = [post.dir, ...sourceFiles(post).map((file) => path.join(post.dir, file))];
+	// AI 剛寫好草稿時，資料夾和草稿的修改時間是程式自己改的（status.json 也寫在資料夾裡），不用等
+	const ai = post.status.ai;
+	const isAiJustWritten = isValidAi(ai) && ai.draft && Number.isFinite(ai.writtenAt) && Math.abs(now - ai.writtenAt) < STABLE_TIME;
+	const skipped = isAiJustWritten ? [post.dir, path.join(post.dir, ai.draft)] : [];
+	const targets = [post.dir, ...sourceFiles(post).map((file) => path.join(post.dir, file))]
+		.filter((target) => !skipped.includes(target));
 	return targets.some((target) => Math.abs(now - fs.statSync(target).mtimeMs) < STABLE_TIME);
 }
 

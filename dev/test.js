@@ -3035,6 +3035,26 @@ const tests = {
 		assert(fs.existsSync(`${base}/${name}/draft-v1.txt`));
 		assert.equal(st(name).review.version, 1);
 	},
+	async 'Docker 掛載的資料夾不能改檔案時間：AI 照樣寫好並在同一次檢查送審，不算失敗'() {
+		const name = '[指定 2027-12-31] A';
+		put(name, { text: null, files: { 'note.txt': NOTE_FULL.replace('2027-01-14 18:00', '2027-12-31 18:00') } });
+		const realNow = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 19);
+		const utimes = fs.utimesSync;
+		fs.utimesSync = (...a) => {
+			if (new Error().stack.includes('at settle')) return utimes(...a);
+			throw Object.assign(new Error('EPERM: operation not permitted, utime'), { code: 'EPERM' });
+		};
+		try {
+			await dexec(realNow, GENV);
+		} finally {
+			fs.utimesSync = utimes;
+		}
+		assert.deepEqual(fs.readdirSync(`${base}/${name}`).filter((f) => f.startsWith('draft-')), ['draft-v1.txt']);
+		assert.equal(st(name).ai.draft, 'draft-v1.txt');
+		assert(!st(name).ai.fails && !st(name).ai.error);
+		assert.equal(st(name).review.version, 1);
+		assert.equal(gm.calls.length, 1);
+	},
 	async '正式模式缺 token 會報錯'() {
 		await assert.rejects(() => exec(MON, { META_PAGE_TOKEN: '' }));
 	},

@@ -343,14 +343,11 @@ async function writeFirstDraft(post, now) {
 		feedback = !clean(result.opening) ? '沒有寫 opening' : findAiTextProblem(aiText) || findCaptionProblem(caption);
 		if (!feedback) {
 			const name = nextDraftName(post.dir);
-			const before = fs.statSync(post.dir);
-			const stable = fs.statSync(path.join(post.dir, 'note.txt'));
 			fs.writeFileSync(path.join(post.dir, name), caption, { flag: 'wx' });
-			post.status.ai = { note: noteHash, draft: name, fields, guessed, rewrites: 0 };
+			// 程式寫的草稿不用等 5 分鐘：記下寫的時間，isSettling 在 5 分鐘內不看資料夾和草稿的修改時間
+			// （不改回檔案時間：Docker 掛載的 Windows 資料夾不允許改資料夾時間，會出現 EPERM）
+			post.status.ai = { note: noteHash, draft: name, fields, guessed, rewrites: 0, writtenAt: now };
 			saveStatus(post);
-			// 程式寫的草稿不用等 5 分鐘：檔案時間改回寫之前的，同一次檢查就能送審
-			fs.utimesSync(path.join(post.dir, name), stable.atime, stable.mtime);
-			fs.utimesSync(post.dir, before.atime, before.mtime);
 			return `「${post.name}」AI 已寫好文案（${name}）`;
 		}
 		if (attempt === 0 && !canCallAi(now)) {
