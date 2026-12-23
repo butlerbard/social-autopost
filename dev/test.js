@@ -1700,8 +1700,62 @@ const tests = {
 		assert.equal(said(/⏰「A」預定 12\/21（一）12:30 發布，但還沒通過審核/), 1);
 		await dexec('2026-12-28T09:30:00');
 		await dsync('2026-12-28T09:32:00');
-		assert.equal(said(/「A」2026-12-21 那一週沒有通過審核/), 1);
+		assert.equal(said(/「A」預定 12\/21（一）12:30 的那一次沒有通過審核/), 1);
+		assert.equal(said(/到 12\/27（日） 23:59 仍未通過，這次就不發/), 1);
 		assert.equal(st('A').schedule.week, '2026-12-28');
+	},
+	async 'PUBLISH_DAYS=1,4：每週兩個空檔，依序排入；錯過的補發到下一個發文日的前一天'() {
+		const env = { PUBLISH_DAYS: '1,4' };
+		put('A');
+		put('B');
+		put('C');
+		let o = await exec('2026-12-21T09:30:00', env);
+		assert.deepEqual(['A', 'B', 'C'].map((n) => st(n).schedule.week), ['2026-12-21', '2026-12-24', '2026-12-28']);
+		assert(o[0].json.rows.some((r) => r.狀態 === '缺素材' && r.預定日期 === '2026-12-31'));
+		approve('B');
+		await exec('2026-12-23T23:30:00', env);
+		assert.equal(st('A').schedule.week, '2026-12-21', '週一那篇補發到週三');
+		o = await exec('2026-12-24T00:30:00', env);
+		assert.equal(st('A').schedule.week, '2026-12-31', '過了週三就讓出，排到之後的空檔');
+		await exec('2026-12-24T12:30:00', env);
+		assert(isDone('B'));
+	},
+	async 'PUBLISH_EVERY_WEEKS=2：從 PUBLISH_FIRST_DATE 起隔週發，中間那週沒有空檔'() {
+		const env = { PUBLISH_EVERY_WEEKS: '2', PUBLISH_FIRST_DATE: '2026-12-21' };
+		put('A');
+		put('B');
+		const o = await exec('2026-12-21T09:30:00', env);
+		assert.deepEqual([st('A').schedule.week, st('B').schedule.week], ['2026-12-21', '2027-01-04']);
+		assert(!o[0].json.rows.some((r) => r.預定日期 === '2026-12-28'));
+	},
+	async '舊的 PUBLISH_WEEKDAY 照常使用；改了發文日後，原本的空檔重新排隊'() {
+		put('A');
+		await exec('2026-12-21T09:30:00', { PUBLISH_WEEKDAY: '3' });
+		assert.equal(st('A').schedule.week, '2026-12-23');
+		await exec('2026-12-21T10:30:00', { PUBLISH_DAYS: '2' });
+		assert.equal(st('A').schedule.week, '2026-12-22');
+	},
+	async '.env 的設定填錯就停下並說明，不猜'() {
+		const bad = {
+			PUBLISH_DAYS: ['8', /PUBLISH_DAYS 必須是 1（週一）到 7/],
+			PUBLISH_EVERY_WEEKS: ['2', /要填 PUBLISH_FIRST_DATE/],
+			WAIT_MINUTES: ['abc', /WAIT_MINUTES 必須是 1 到 60 的整數/],
+			MAX_REWRITES: ['-1', /MAX_REWRITES 必須是 0 到 10/],
+		};
+		for (const [name, [value, re]] of Object.entries(bad)) await assert.rejects(() => exec(MON, { [name]: value }), re, name);
+		await assert.rejects(() => exec(MON, { PUBLISH_DAYS: '1', PUBLISH_FIRST_DATE: '2026-12-22' }), /PUBLISH_FIRST_DATE 必須是/);
+	},
+	async 'WAIT_MINUTES 和 MAX_REWRITES 可以在 .env 調整'() {
+		put('A');
+		const t = T('2026-12-21T09:20:00') / 1000;
+		fs.utimesSync(base + '/A/text.txt', t, t);
+		let o = await exec('2026-12-21T09:30:00', { WAIT_MINUTES: '15' });
+		assert.match(row(o, 'A').說明, /等檔案 15 分鐘沒有變動/);
+		await submitted('2026-12-21T10:30:00', { ...GENV, MAX_REWRITES: '0' });
+		say('改短一點', review('A'));
+		await dsync('2026-12-21T10:37:00', { ...GENV, MAX_REWRITES: '0' });
+		assert.equal(said(/已經請 AI 重寫 0 次，達到上限/), 1);
+		assert.equal(gm.calls.length, 0);
 	},
 	async '素材不足提醒一次，有新的缺口才再提醒'() {
 		put('A');

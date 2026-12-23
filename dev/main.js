@@ -23,10 +23,11 @@ const EXAMPLE_DIR = path.join(ROOT, EXAMPLE_NAME);
 const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
 const TAIPEI_OFFSET = 8 * 60 * MINUTE;
-const STABLE_TIME = 5 * MINUTE;
-const CHECK_INTERVAL = 60 * MINUTE; // 和流程的「每小時檢查」一致
+// 下面標「.env」的值會在開始執行時依 .env 改寫（見 readConfig 和 docs/設定說明.md）
+let STABLE_TIME = 5 * MINUTE; // .env WAIT_MINUTES
+let CHECK_INTERVAL = 60 * MINUTE; // .env CHECK_MINUTES，和流程的「每小時檢查」一致
 const LOCK_EXPIRE = 20 * MINUTE;
-const MAX_ATTEMPTS = 5;
+let MAX_ATTEMPTS = 5; // .env MAX_ATTEMPTS
 const MAX_PHOTOS = 10;
 const MAX_COPY_SIZE = 8 * 1024 * 1024; // IG 上限
 const MAX_SOURCE_SIZE = 50 * 1024 * 1024;
@@ -39,7 +40,7 @@ const MAX_CONVERT_TRIES = 3;
 const CONVERT_EXPIRE = 60 * MINUTE;
 const MAX_CAPTION = 2200;
 const MAX_HASHTAGS = 30;
-const BATCH_DAY = 20; // 每月 20 日起安排下個月的貼文
+let BATCH_DAY = 20; // .env PLAN_AHEAD_DAY：每月 20 日起安排下個月的貼文
 const COPY_PREFIX = '送審副本-v';
 const DRAFT_NAME = /^draft-v(\d+)\.txt$/; // 使用者在 Discord 用「全文：」給的文案，不覆蓋 text.txt
 const DISCORD_FILE = path.join(ROOT, '.discord.json'); // 讀取進度、待送的通知
@@ -52,7 +53,7 @@ const MAX_PREVIEW_SIZE = 24 * 1024 * 1024; // Discord 一則訊息最多 25MiB
 const AI_FILE = path.join(ROOT, '.ai.json'); // Gemini 額度用完或設定錯誤時，暫停到什麼時候
 const MAX_AI_CALLS = 4; // 每次執行最多呼叫 Gemini 的次數
 const MAX_AI_FAILS = 3; // 同一份 note.txt 寫失敗幾次就停下，改了 note.txt 才再試
-const MAX_REWRITES = 3; // 每篇最多請 AI 重寫幾次（🔄 和修改意見）
+let MAX_REWRITES = 3; // .env MAX_REWRITES：每篇最多請 AI 重寫幾次（🔄 和修改意見）
 const LOCK_WAIT_TRIES = 48; // 發布檢查遇到鎖時，每 5 秒再試一次，最多 4 分鐘
 
 // ---------- note.txt 範本：系統產生的檔案是唯一的格式 ----------
@@ -86,7 +87,7 @@ const EXAMPLE_GUIDE = [
 	'         成果 → 類型、主題、日期和時間、地點、重點',
 	'         故事、知識 → 類型、主題、重點',
 	'4. 想指定發布日期，在資料夾名稱加上 [指定 2027-01-05]。',
-	'5. 放好 5 分鐘後系統會處理，到 Discord 的「社群貼文審核」審核。',
+	'5. 放好幾分鐘後系統會處理（預設 5 分鐘），到 Discord 的「社群貼文審核」審核。',
 	'',
 	'- 還沒寫好的資料夾，名稱開頭加上 _ 就不會被處理。',
 	'- 想自己寫文案，可以另外放 text.txt，系統會直接使用，不經 AI 改寫，但仍要審核。',
@@ -104,18 +105,49 @@ const NOTE_REQUIRED = {
 };
 
 // ---------- 設定 ----------
-function readConfig() {
-	const weekday = Number($env.PUBLISH_WEEKDAY || 1);
-	const time = /^([01]\d|2[0-3]):([0-5]\d)$/.exec($env.PUBLISH_TIME || '12:30');
-	if (!Number.isInteger(weekday) || weekday < 1 || weekday > 7) {
-		throw new Error('.env 的 PUBLISH_WEEKDAY 必須是 1（週一）到 7（週日）');
+// .env 的整數設定：空白用預設值，超出範圍就停下並說明，不猜
+function readNumber(name, fallback, min, max) {
+	const raw = String($env[name] === undefined ? '' : $env[name]).trim();
+	if (!raw) {
+		return fallback;
 	}
+	const value = Number(raw);
+	if (!/^\d+$/.test(raw) || value < min || value > max) {
+		throw new Error(`.env 的 ${name} 必須是 ${min} 到 ${max} 的整數（目前是「${raw}」）`);
+	}
+	return value;
+}
+
+function readConfig() {
+	// PUBLISH_DAYS：每週哪幾天發文；沒填時沿用舊的 PUBLISH_WEEKDAY
+	const rawDays = String($env.PUBLISH_DAYS || $env.PUBLISH_WEEKDAY || '1').replace(/\s/g, '');
+	const days = rawDays.split(/[,，、]/);
+	if (!days.every((day) => /^[1-7]$/.test(day)) || new Set(days).size !== days.length) {
+		throw new Error(`.env 的 PUBLISH_DAYS 必須是 1（週一）到 7（週日），多天用逗號分開且不重複，例如 1,4（目前是「${rawDays}」）`);
+	}
+	const time = /^([01]\d|2[0-3]):([0-5]\d)$/.exec($env.PUBLISH_TIME || '12:30');
 	if (!time) {
 		throw new Error('.env 的 PUBLISH_TIME 格式必須是 HH:MM，例如 12:30');
 	}
+	const everyWeeks = readNumber('PUBLISH_EVERY_WEEKS', 1, 1, 8);
+	const firstDate = String($env.PUBLISH_FIRST_DATE || '').trim();
+	const sortedDays = days.map(Number).sort((a, b) => a - b);
+	if (firstDate && !(isDate(firstDate) && sortedDays.includes(weekdayOf(firstDate)))) {
+		throw new Error(`.env 的 PUBLISH_FIRST_DATE 必須是 YYYY-MM-DD，而且是 PUBLISH_DAYS 裡的星期（目前是「${firstDate}」）`);
+	}
+	if (everyWeeks > 1 && !firstDate) {
+		throw new Error('.env 的 PUBLISH_EVERY_WEEKS 大於 1（隔週發）時，要填 PUBLISH_FIRST_DATE（第一次發文的日期），例如 2027-01-04');
+	}
 	const config = {
 		dryRun: String($env.DRY_RUN || 'true').trim().toLowerCase() !== 'false',
-		weekday,
+		days: sortedDays,
+		everyWeeks,
+		firstDate,
+		waitMinutes: readNumber('WAIT_MINUTES', 5, 1, 60),
+		checkMinutes: readNumber('CHECK_MINUTES', 60, 5, 1440),
+		maxAttempts: readNumber('MAX_ATTEMPTS', 5, 1, 20),
+		planAheadDay: readNumber('PLAN_AHEAD_DAY', 20, 1, 28),
+		maxRewrites: readNumber('MAX_REWRITES', 3, 0, 10),
 		minutes: Number(time[1]) * 60 + Number(time[2]),
 		version: $env.GRAPH_VERSION || 'v26.0',
 		pageId: $env.FB_PAGE_ID || '',
@@ -170,9 +202,36 @@ function addDays(date, days) {
 	return toDate(toTime(date) + days * DAY);
 }
 
+// 1 = 週一 … 7 = 週日
+function weekdayOf(date) {
+	return new Date(`${date}T00:00:00Z`).getUTCDay() || 7;
+}
+
 function mondayOf(date) {
-	const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
-	return addDays(date, -((weekday + 6) % 7));
+	return addDays(date, 1 - weekdayOf(date));
+}
+
+// ---------- 發文空檔 ----------
+// 每週的貼文排進「空檔」：PUBLISH_DAYS 的每一天是一個空檔，以那天的日期當作代號（schedule.week）
+// 隔週發（PUBLISH_EVERY_WEEKS）時，從 PUBLISH_FIRST_DATE 那週起每隔幾週才有空檔
+function isPublishWeek(monday) {
+	if (!config.firstDate) {
+		return true;
+	}
+	const first = mondayOf(config.firstDate);
+	const weeks = Math.round((toTime(monday) - toTime(first)) / (7 * DAY));
+	return weeks >= 0 && weeks % config.everyWeeks === 0;
+}
+
+function isSlot(date) {
+	return isDate(date) && config.days.includes(weekdayOf(date)) && isPublishWeek(mondayOf(date))
+		&& !(config.firstDate && date < config.firstDate);
+}
+
+// 空檔的補發期限（不含）：同一週的下一個發文日；一週的最後一個發文日補到週日
+function slotEnd(slot) {
+	const next = config.days.find((day) => day > weekdayOf(slot));
+	return next ? addDays(mondayOf(slot), next - 1) : addDays(mondayOf(slot), 7);
 }
 
 // ---------- 檔案 ----------
@@ -360,7 +419,8 @@ function isValidSchedule({ kind, date, week, skip }) {
 		return false;
 	}
 	if (kind === 'weekly') {
-		return date === '' ? week === '' : week === mondayOf(date);
+		// week 是空檔的日期；date 可能因同一天已有貼文而順延，但不超過同一週
+		return date === '' ? week === '' : week !== '' && date >= week && date < addDays(mondayOf(week), 7);
 	}
 	return week === '' && date !== '';
 }
@@ -718,7 +778,7 @@ function inspect(post, now) {
 		post.unchanged = isSameAsCopy(post);
 		if (!post.unchanged && isSettling(post, now)) {
 			post.isSettling = true;
-			post.materialProblem = '剛更新，等檔案 5 分鐘沒有變動後再處理';
+			post.materialProblem = `剛更新，等檔案 ${STABLE_TIME / MINUTE} 分鐘沒有變動後再處理`;
 		} else if (!post.unchanged) {
 			post.materialProblem = findConvertProblem(post, now);
 		}
@@ -783,7 +843,7 @@ function isApproved(post) {
 function deadlineOf(post) {
 	const { schedule } = post.status;
 	const weekEnd = schedule && schedule.kind === 'weekly' && schedule.week
-		? toTime(addDays(schedule.week, 7)) - 1
+		? toTime(slotEnd(schedule.week)) - 1
 		: Infinity;
 	return Math.min(post.expiresAt, weekEnd);
 }
@@ -841,17 +901,20 @@ function classify(post, now) {
 }
 
 // ---------- 排程 ----------
-// 從本週排到月底；每月 20 日起排到下個月底
+// 從本週排到月底；每月 20 日起（PLAN_AHEAD_DAY）排到下個月底。本週已過的空檔還在補發期限內，也列出來
 function listSlots(now, config) {
 	const today = toDate(now);
 	const [year, month, day] = today.split('-').map(Number);
 	const end = new Date(Date.UTC(year, month + (day >= BATCH_DAY ? 1 : 0), 1)).toISOString().slice(0, 10);
 	const slots = [];
-	let week = mondayOf(today);
-	do {
-		slots.push({ week, date: addDays(week, config.weekday - 1) });
-		week = addDays(week, 7);
-	} while (addDays(week, config.weekday - 1) < end);
+	for (let monday = mondayOf(today); monday < end; monday = addDays(monday, 7)) {
+		for (const weekday of config.days) {
+			const date = addDays(monday, weekday - 1);
+			if (date < end && isSlot(date) && today < slotEnd(date)) {
+				slots.push({ week: date, date });
+			}
+		}
+	}
 	return slots;
 }
 
@@ -863,8 +926,12 @@ function plan(posts, donePosts, now, config, converted = new Map()) {
 	for (const post of active) {
 		const { tag, kind, date } = post.tag;
 		const { schedule } = post.status;
+		// 改了 PUBLISH_DAYS 等設定後，原本的空檔不存在了：重新排隊（已通過的不用重審）
+		if (schedule && schedule.week && !isSlot(schedule.week)) {
+			Object.assign(schedule, { date: '', week: '' });
+		}
 		if (schedule && schedule.week) {
-			const isOver = now >= toTime(addDays(schedule.week, 7));
+			const isOver = now >= toTime(slotEnd(schedule.week));
 			const isBroken = post.materialProblem && !post.isSettling && now >= toTime(schedule.date, config.minutes);
 			// 放棄的貼文讓出這一週，由下一篇遞補
 			// 當週沒發出、已過期，或到了發布時間素材仍有問題：讓出這一週並重新排隊，已通過的不用重審
@@ -872,7 +939,7 @@ function plan(posts, donePosts, now, config, converted = new Map()) {
 				Object.assign(schedule, { date: '', week: '' });
 			} else if (isOver || isBroken || now > post.expiresAt) {
 				if (isOver && post.unchanged && !isApproved(post)) {
-					post.missedWeek = schedule.week; // 整週都沒通過審核，通知使用者
+					post.missedWeek = schedule.week; // 到補發期限都沒通過審核，通知使用者
 				}
 				Object.assign(schedule, { date: '', week: '' });
 			}
@@ -1403,7 +1470,7 @@ function postpone(posts, now, config) {
 	const tomorrow = addDays(toDate(now), 1);
 	for (const post of posts) {
 		const { schedule } = post.status;
-		if (schedule.kind === 'weekly' && tomorrow >= addDays(schedule.week, 7)) {
+		if (schedule.kind === 'weekly' && tomorrow >= slotEnd(schedule.week)) {
 			continue;
 		}
 		schedule.date = tomorrow;
@@ -1712,6 +1779,11 @@ function releaseLock() {
 
 // ---------- 開始執行 ----------
 const config = readConfig();
+STABLE_TIME = config.waitMinutes * MINUTE;
+CHECK_INTERVAL = config.checkMinutes * MINUTE;
+MAX_ATTEMPTS = config.maxAttempts;
+BATCH_DAY = config.planAheadDay;
+MAX_REWRITES = config.maxRewrites;
 let now = Date.now();
 if (!fs.existsSync(ROOT)) {
 	throw new Error('找不到 materials 資料夾，請確認 docker-compose.yml 的掛載設定');

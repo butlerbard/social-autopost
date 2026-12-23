@@ -111,7 +111,7 @@ function queueReviewNotices(posts, now) {
 			items.push({ post, key: `duplicate:${key}:${post.name}`, text: `「${post.name}」和「${post.duplicateOf}」是同一篇（可能是複製的資料夾），兩篇都先停下，請移走多餘的那份。` });
 		}
 		if (post.missedWeek) {
-			items.push({ post, key: `missed:${key}:${post.missedWeek}`, text: `「${post.name}」${post.missedWeek} 那一週沒有通過審核，沒有發布，已重新排隊。` });
+			items.push({ post, key: `missed:${key}:${post.missedWeek}`, text: `「${post.name}」預定 ${describeDate(post.missedWeek)} 的那一次沒有通過審核，沒有發布，已重新排隊。` });
 		}
 		if (post.resubmitted && !post.isSaveFailed) {
 			items.push({ post, key: `changed:${key}:${post.resubmitted}`, text: `「${post.name}」通過後素材被修改，已停止發布並重新送審，請在新的送審訊息按 ✅。` });
@@ -127,7 +127,7 @@ function queueReviewNotices(posts, now) {
 			items.push({ post, key: `${label}:${key}:${review ? review.version : 0}`, text: `「${post.name}」${label}：${note}` });
 		}
 		if (label === '待審核' && schedule && schedule.date && isDue(post, now, config)) {
-			const limit = schedule.kind === 'weekly' ? '到週日 23:59 仍未通過，這週就不發。' : '';
+			const limit = schedule.kind === 'weekly' && schedule.week ? `到 ${describeDate(addDays(slotEnd(schedule.week), -1)).slice(0, -5)} 23:59 仍未通過，這次就不發。` : '';
 			items.push({
 				post,
 				key: `remind:${key}:${review.version}:${schedule.date}`,
@@ -399,8 +399,8 @@ function isReviewing(post, now) {
 
 function approvedText(post, now) {
 	const { schedule } = post.status;
-	if (schedule.kind === 'weekly' && schedule.week && now >= toTime(addDays(schedule.week, 7))) {
-		return '已通過。原本那一週已經過了，會排到之後的週次，日期可在總覽查看。';
+	if (schedule.kind === 'weekly' && schedule.week && now >= toTime(slotEnd(schedule.week))) {
+		return '已通過。原本那一次的補發期限已經過了，會排到之後的發文日，日期可在總覽查看。';
 	}
 	if (!schedule.date) {
 		return '已通過，排到日期後就會發布，日期可在總覽查看。';
