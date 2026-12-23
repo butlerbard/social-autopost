@@ -77,6 +77,10 @@ function applyAi(post, files, noteHash, note) {
 	if (!config.ai.on) {
 		return note.missing.length ? `note.txt 缺少或看不懂：${note.missing.join('、')}，請照「${EXAMPLE_NAME}」裡的 note.txt 填寫` : '';
 	}
+	// 空白範本：AI 也整理不出東西，不浪費額度；剛放入範本時已經通知過，同一個問題不再通知
+	if (note.blank) {
+		return 'note.txt 還沒填寫，請打開填寫類型、主題、重點等項目';
+	}
 	if (isCurrent && Array.isArray(ai.missing) && ai.missing.length) {
 		return `note.txt 缺少「${ai.missing.join('」「')}」，AI 也找不到，請在 note.txt 補上`;
 	}

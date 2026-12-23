@@ -496,7 +496,9 @@ function readNote(text, needsAll) {
 		const missing = type
 			? NOTE_REQUIRED[type].filter((label) => isMissing[label])
 			: ['類型', ...['主題', '重點'].filter((label) => isMissing[label])];
-		return { fields, missing, expiresAt: limit ? limit.time : undefined };
+		// blank：什麼都沒填（空白範本），不交給 AI
+		const blank = Object.values(values).every((list) => !list.length);
+		return { fields, missing, blank, expiresAt: limit ? limit.time : undefined };
 	} else if (!limits.length) {
 		return values['類型'].some((value) => value.includes('宣傳'))
 			? { problem: 'note.txt 的類型是宣傳，必須填寫「最晚發布時間」' }

@@ -2638,6 +2638,23 @@ const tests = {
 		await exec('2026-12-21T13:30:00');
 		assert(fs.existsSync(ex + '/note.txt'));
 	},
+	async '有設定 Gemini 時：放入空白 note.txt 也提醒一次；沒填的 note.txt 不交給 AI，也不再通知'() {
+		put('A', { text: null });
+		await dexec(MON, GENV);
+		assert.match(fs.readFileSync(base + '/A/note.txt', 'utf8'), /^# 填在冒號後面/);
+		await dsync('2026-12-21T12:32:00', GENV);
+		assert.equal(said(/「A」有照片但還沒有 note\.txt，已放入空白的 note\.txt/), 1);
+		settle('A');
+		let o = await dexec('2026-12-21T13:30:00', GENV);
+		await dsync('2026-12-21T13:32:00', GENV);
+		assert.equal(gm.calls.length, 0, '空白範本不呼叫 Gemini');
+		assert.match(row(o, 'A').說明, /note\.txt 還沒填寫/);
+		assert.equal(said(/「A」/), 1, '只通知最初那一次');
+		fs.writeFileSync(base + '/A/note.txt', NOTE_FULL.replace('2027-01-14 18:00', '2027-12-31 18:00'));
+		settle('A');
+		o = await dexec('2026-12-21T14:30:00', GENV);
+		assert.equal(gm.calls.length, 1, '填了內容就交給 AI');
+	},
 	async '有照片沒有 note.txt 和 text.txt：放入空白 note.txt 並提醒一次；試跑不放，已有的不覆蓋'() {
 		put('A', { text: null });
 		put('B', { text: null, photos: 0, files: { 'a.txt': 'x' } });
