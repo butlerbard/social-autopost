@@ -255,12 +255,34 @@ ID 是一長串數字，不要有空格或引號。四項都要填，而且兩�
 
 不設定也能用，只是只有 `note.txt` 的資料夾會停下來，要自己放 `text.txt`。
 
-1. 用 Google 帳號登入 <https://aistudio.google.com/>，在「Get API key」建立 API 金鑰。免費版不用綁信用卡，額度以 AI Studio 顯示為準；這個專案一個月約呼叫 10～20 次。
-2. 打開 `.env`，填入 `GEMINI_API_KEY=` 後面，存檔。**金鑰不要貼到對話或分享給別人。**
-3. `GEMINI_MODEL` 可以留空，使用預設的模型；模型名稱改版或停用時，再依 AI Studio 的名稱填入。
-4. 重新建立容器：在 `social-autopost` 資料夾開啟 PowerShell，執行 `docker compose up -d --force-recreate`。
+1. 用 Google 帳號登入 <https://aistudio.google.com/apikey>，按「Create API key」建立金鑰（`AIza` 開頭的一串文字）。第一次使用通常會自動建立專案；要你選專案時，選預設的就好。
+2. 金鑰旁邊顯示「Unrestricted」時，建議按「Add restrictions」→「Restrict to Gemini API only」→「Restrict key」，讓這把金鑰只能用在 Gemini。
+3. **不要按「Set up billing」綁信用卡。** 沒綁卡就是免費版（Free），額度用完只會暫時不能用，不會收費；綁卡後會變成 Tier 1 以上的付費方案。
+4. 打開 `.env`，貼在 `GEMINI_API_KEY=` 後面（等號後不留空格），存檔。**金鑰不要貼到對話或分享給別人。**
+5. `GEMINI_MODEL` 可以留空，使用預設的 `gemini-3.5-flash-lite`。要換模型或預設模型停用時，見下面的「選擇模型」。
+6. 重新建立容器：在 `social-autopost` 資料夾開啟 PowerShell，執行 `docker compose up -d --force-recreate`。
 
-注意：
+### 選擇模型
+
+AI Studio 的「Usage & Billing」→「Rate Limit」頁面列出每個模型的額度，格式是「已用 / 上限」：
+
+- **RPM**：每分鐘最多幾次；**TPM**：每分鐘最多多少字（token）；**RPD**：每天最多幾次。
+- 上限是 `0 / 0` 的模型，免費版不能用。
+- 只看「Text-out models」（輸出文字的模型）。圖片、語音、Live、Embedding 這類模型用不到。
+
+這個專案一個月約呼叫 10～20 次，一次執行最多 4 次，所以每天 20 次的額度就夠用。2026-12 免費版可用的文字模型例如：
+
+| 模型 | 每天上限 | 說明 |
+| --- | --- | --- |
+| Gemini 3.5 Flash Lite | 500 | 預設，額度最多 |
+| Gemini 3.1 Flash Lite | 500 | 舊一版，額度一樣多 |
+| Gemini 4 Hydrogen、Gemini 3.8 Flash | 20 | 比較新、比較大的模型，文案可能較好，額度少 |
+
+額度和可用模型 Google 會調整，以 AI Studio 顯示為準。
+
+`.env` 要填的是模型的程式名稱（model code），不是畫面上的顯示名稱。查法：打開官方的模型清單 <https://aistudio.google.com/docs/models>，點進要用的模型，頁面上「Model code」後面的文字（例如 `gemini-3.5-flash-lite`）就是要填進 `GEMINI_MODEL=` 的名稱。改完後也要執行一次上面的 `docker compose up -d --force-recreate`。
+
+### 注意事項
 
 - **只傳 `note.txt` 的文字給 Gemini**，不傳照片，`#` 開頭的說明行也不傳。放了 `text.txt` 的貼文不傳，除非你在 Discord 按 🔄 或輸入修改意見。
 - 免費版的內容可能被 Google 用來改善產品，也可能由人工檢視，所以 `note.txt` 不要寫個資。
