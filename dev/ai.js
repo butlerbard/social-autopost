@@ -102,7 +102,7 @@ function hasPendingRewrite(post) {
 // 只有 note.txt、還沒有文案時，總覽說明原因
 function describeAiWaiting(post) {
 	if (!config.ai.on) {
-		return 'note.txt 已填好，但沒有設定 Gemini（.env 的 GEMINI_API_KEY），AI 不會寫文案；請設定，或另外放 text.txt';
+		return 'note.txt 已填好，但沒有設定 Gemini（.env 的 GEMINI_API_KEY 和 GEMINI_MODEL），AI 不會寫文案；請設定，或另外放 text.txt';
 	}
 	if (config.dryRun) {
 		return '試跑時不呼叫 AI，正式模式才會寫文案';
@@ -418,7 +418,7 @@ function markRewrite(post, kind, opinion) {
 	const keep = '這篇先暫停，不會照目前的文案發布；請輸入「全文：」貼上完整文案，或取消再按一次 ✅ 沿用目前的文案。';
 	if (!config.ai.on) {
 		const what = kind === 'redo' ? '🔄 需要 AI 寫文案' : '依意見重寫需要 AI 寫文案';
-		return `${what}，這個功能還沒啟用（.env 沒有設定 GEMINI_API_KEY）。${keep}`;
+		return `${what}，這個功能還沒啟用（.env 沒有設定 GEMINI_API_KEY 和 GEMINI_MODEL）。${keep}`;
 	}
 	const ai = isValidAi(post.status.ai) ? post.status.ai : {};
 	const used = Number.isInteger(ai.rewrites) ? ai.rewrites : 0;

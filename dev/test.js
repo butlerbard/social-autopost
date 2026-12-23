@@ -423,7 +423,7 @@ async function submitted(time = '2026-12-21T09:30:00', env = {}) {
 // ---------- 模擬的 Gemini ----------
 // gm.rule(prompt, call) 可回傳 'drop'（斷線）、[狀態碼, 內容]，或要放進回應的 JSON 物件；沒有回傳時用預設的回應
 let gm;
-const GENV = { GEMINI_API_KEY: 'GK' };
+const GENV = { GEMINI_API_KEY: 'GK', GEMINI_MODEL: 'gemini-test' };
 const DRAFT_OK = { opening: '一起來北溝走走吧！', body: '帶大家認識北溝溪的螢火蟲。', closing: '歡迎一起參加！', hashtags: ['#霧峰', '生態保育', '#不在清單'] };
 const oldCaption = (prompt) => (/目前的貼文：\n---\n([\s\S]*?)\n---/.exec(prompt) || [])[1] || '';
 function geminiHandle(q, body, r) {
@@ -2721,7 +2721,7 @@ const tests = {
 		assert.equal(gm.calls.length, 1);
 		const [c] = gm.calls;
 		assert.equal(c.key, 'GK');
-		assert.match(c.path, /^\/v1beta\/models\/gemini-3\.5-flash-lite:generateContent/);
+		assert.match(c.path, /^\/v1beta\/models\/gemini-test:generateContent/);
 		assert(c.prompt.includes('認識北溝溪的螢火蟲') && !c.prompt.includes('說明不要傳') && !c.body.includes('inlineData'));
 		assert(!gm.calls.some((x) => x.prompt.includes('測試文案')), '有 text.txt 的不傳');
 		const d = draftOf('A');
@@ -2736,6 +2736,21 @@ const tests = {
 		assert.equal(gm.calls.length, 1, '寫好後不重寫');
 		o = await dexec('2026-12-21T11:30:00', { GEMINI_MODEL: 'gemini-x' });
 		assert.equal(row(o, 'A').審核狀態, '待審核（第 1 版）', '拿掉金鑰後已寫好的草稿照常使用');
+	},
+	async 'GEMINI_MODEL 空白時不使用 AI（程式沒有預設模型），提醒頻道通知一次'() {
+		put('A', { text: null, files: { 'note.txt': NOTE_FULL } });
+		const env = { GEMINI_API_KEY: 'GK', GEMINI_MODEL: '  ' };
+		let o = await dexec('2026-12-21T09:30:00', env);
+		await dsync('2026-12-21T09:32:00', env);
+		assert.equal(gm.calls.length, 0);
+		assert.match(row(o, 'A').說明, /沒有設定 Gemini（\.env 的 GEMINI_API_KEY 和 GEMINI_MODEL）/);
+		assert.equal(said(/GEMINI_MODEL 是空白/), 1);
+		o = await dexec('2026-12-21T10:30:00', env);
+		await dsync('2026-12-21T10:32:00', env);
+		assert.equal(said(/GEMINI_MODEL 是空白/), 1, '只通知一次');
+		await dexec('2026-12-21T11:30:00', GENV);
+		assert.equal(gm.calls.length, 1, '填了模型就使用 AI');
+		assert(gm.calls[0].path.includes('/models/gemini-test:generateContent'));
 	},
 	async 'AI 整理沒照格式的 note.txt：送審列出 AI 補上的項目請你確認；AI 也找不到就停下，改了 note.txt 才再試'() {
 		put('A', { text: null, files: { 'note.txt': '1/16 早上九點在桐林社區辦生態導覽，名額 20 人。報名到 1/14 晚上六點。' } });

@@ -129,7 +129,7 @@
 
 **步驟 5：Gemini 寫文案**（需要正式模式，和步驟 3 第 2 部分一起測；**會連線到真正的 Gemini，必須取得使用者同意才做**）
 
-- [ ] 使用者到 <https://aistudio.google.com/> 建立 API 金鑰，自己填進 `.env` 的 `GEMINI_API_KEY=`（不要貼到對話）。在 AI Studio 確認免費額度和預設模型 `gemini-3.5-flash-lite` 是否可用，不能用就把 AI Studio 上可用的模型名稱填進 `GEMINI_MODEL=`
+- [ ] 使用者到 <https://aistudio.google.com/> 建立 API 金鑰，自己填進 `.env` 的 `GEMINI_API_KEY=`（不要貼到對話）。`GEMINI_MODEL=` 填 `gemini-3.5-flash-lite`（程式沒有預設值，空白時不使用 AI）
 - [ ] 停用並刪除目前的流程，重新匯入 `workflows\publish.json`，執行 `docker compose up -d --force-recreate`
 - [ ] 複製 `_範例（請複製）`，改名為「[指定 2027-12-31] AI 測試」，放 1 張可以公開的照片，照範本填 `note.txt`（類型：故事，主題、重點隨便寫，不要寫個資），等 5 分鐘後按「Execute workflow」：資料夾多了 `draft-v1.txt`，論壇出現送審訊息，文案是 AI 寫的，結尾有 `#北溝復麗 #朝陽科技大學 #USR`
 - [ ] 在送審訊息按 🔄：5 分鐘內 Bot 回覆「收到 🔄」和「AI 已重寫」，同一則論壇貼文出現第 2 版

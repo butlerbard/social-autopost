@@ -50,7 +50,6 @@ const MAX_DISCORD_SENDS = 10; // 每次執行最多送出的通知和回覆
 const MAX_REVIEW_SENDS = 5; // 每次執行最多貼出的送審訊息
 const MAX_PREVIEW_SIZE = 24 * 1024 * 1024; // Discord 一則訊息最多 25MiB
 const AI_FILE = path.join(ROOT, '.ai.json'); // Gemini 額度用完或設定錯誤時，暫停到什麼時候
-const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const MAX_AI_CALLS = 4; // 每次執行最多呼叫 Gemini 的次數
 const MAX_AI_FAILS = 3; // 同一份 note.txt 寫失敗幾次就停下，改了 note.txt 才再試
 const MAX_REWRITES = 3; // 每篇最多請 AI 重寫幾次（🔄 和修改意見）
@@ -143,9 +142,10 @@ function readConfig() {
 		discord.state = isValid ? 'on' : 'invalid';
 	}
 	config.discord = discord;
-	// Gemini 寫文案：沒填 GEMINI_API_KEY 就不使用 AI，只有 note.txt 的資料夾會停下來
+	// Gemini 寫文案：金鑰和模型都要填才使用 AI（模型不在程式裡設預設值，一律看 .env），否則只有 note.txt 的資料夾會停下來
 	const key = String($env.GEMINI_API_KEY || '').trim();
-	config.ai = { key, model: String($env.GEMINI_MODEL || '').trim() || DEFAULT_GEMINI_MODEL, on: Boolean(key) };
+	const model = String($env.GEMINI_MODEL || '').trim();
+	config.ai = { key, model, on: Boolean(key && model) };
 	return config;
 }
 
@@ -1472,6 +1472,9 @@ async function run(config, now) {
 	notes.push(...added.map((name) => `「${name}」已放入空白的 note.txt`));
 	if (!config.dryRun && config.ai.on) {
 		notes.push(...await writeFirstDrafts(listPosts(ROOT), now));
+	}
+	if (config.ai.key && !config.ai.model) {
+		notify([{ key: 'ai:no-model', text: '已填 .env 的 GEMINI_API_KEY，但 GEMINI_MODEL 是空白，AI 不會寫文案；請填模型名稱（例如 gemini-3.5-flash-lite），再執行 docker compose up -d --force-recreate' }]);
 	}
 	const posts = listPosts(ROOT);
 	const donePosts = listPosts(DONE_DIR);

@@ -259,7 +259,7 @@ ID 是一長串數字，不要有空格或引號。四項都要填，而且兩�
 2. 金鑰旁邊顯示「Unrestricted」時，建議按「Add restrictions」→「Restrict to Gemini API only」→「Restrict key」，讓這把金鑰只能用在 Gemini。
 3. **不要按「Set up billing」綁信用卡。** 沒綁卡就是免費版（Free），額度用完只會暫時不能用，不會收費；綁卡後會變成 Tier 1 以上的付費方案。
 4. 打開 `.env`，貼在 `GEMINI_API_KEY=` 後面（等號後不留空格），存檔。**金鑰不要貼到對話或分享給別人。**
-5. `GEMINI_MODEL` 可以留空，使用預設的 `gemini-3.5-flash-lite`。要換模型或預設模型停用時，見下面的「選擇模型」。
+5. 確認 `.env` 有 `GEMINI_MODEL=gemini-3.5-flash-lite`（範本已經填好）。**這一行不能空白**，空白時 AI 不會寫文案，並在「社群貼文提醒」通知一次。要換模型或這個模型停用時，見下面的「選擇模型」。
 6. 重新建立容器：在 `social-autopost` 資料夾開啟 PowerShell，執行 `docker compose up -d --force-recreate`。
 
 ### 選擇模型
@@ -274,7 +274,7 @@ AI Studio 的「Usage & Billing」→「Rate Limit」頁面列出每個模型的
 
 | 模型 | 每天上限 | 說明 |
 | --- | --- | --- |
-| Gemini 3.5 Flash Lite | 500 | 預設，額度最多 |
+| Gemini 3.5 Flash Lite | 500 | 範本填的模型，額度最多 |
 | Gemini 3.1 Flash Lite | 500 | 舊一版，額度一樣多 |
 | Gemini 4 Hydrogen、Gemini 3.8 Flash | 20 | 比較新、比較大的模型，文案可能較好，額度少 |
 
