@@ -465,12 +465,12 @@ function changeDecision(post, chosen, state, now) {
 		} else if (decision === 'approve') {
 			replies.push(approvedText(post, now));
 		} else if (decision === 'skip') {
-			// 讓出的週次記在 schedule.skip，之後只排到更晚的週次；取消 ⏭️ 也不會排回去
+			// 讓出的空檔記在 schedule.skip，之後只排到更晚的空檔（同一週後面的發文日也可以）；取消 ⏭️ 也不會排回去
 			if (schedule.kind === 'weekly' && schedule.week) {
 				schedule.skip = schedule.week;
 				Object.assign(schedule, { date: '', week: '' });
 			}
-			replies.push('好的，這次不發，素材留到之後的週次。之後要發布時，請取消 ⏭️ 再按 ✅。');
+			replies.push('好的，這次不發，素材留到之後的發文日。之後要發布時，請取消 ⏭️ 再按 ✅。');
 		} else if (decision === 'reject') {
 			replies.push(isStarted(post)
 				? '這篇已經開始發布，無法放棄。已公開的貼文要刪除，請到 FB、IG 自行刪除。'

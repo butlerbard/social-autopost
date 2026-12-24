@@ -2096,6 +2096,17 @@ const tests = {
 		assert.equal(st('A').review.draft, 'draft-v1.txt');
 		assert.equal(reviews().length, 2);
 	},
+	async '一週發多天時按 ⏭️：同一週後面的發文日還空著就排進去'() {
+		const env = { PUBLISH_DAYS: '1,4' };
+		put('A');
+		await submitted('2026-12-21T09:30:00', env);
+		assert.equal(st('A').schedule.week, '2026-12-21');
+		react(review('A'), '⏭️');
+		await dsync('2026-12-21T09:37:00', env);
+		await dexec('2026-12-21T10:30:00', env);
+		assert.deepEqual([st('A').schedule.week, st('A').schedule.skip], ['2026-12-24', '2026-12-21']);
+		assert.equal(said(/素材留到之後的發文日/), 1);
+	},
 	async '✅ 和 ⏭️ 衝突後拿掉 ✅：照樣讓出這週'() {
 		put('A');
 		await submitted();

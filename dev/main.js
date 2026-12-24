@@ -445,7 +445,7 @@ function isValidSchedule({ kind, date, week, skip }) {
 	if (![date, week].every((value) => value === '' || isDate(value))) {
 		return false;
 	}
-	// skip：在 Discord 按 ⏭️ 讓出的那一週，之後只排到更晚的週次
+	// skip：在 Discord 按 ⏭️ 讓出的空檔，之後只排到更晚的空檔
 	if (skip !== undefined && !(kind === 'weekly' && isDate(skip))) {
 		return false;
 	}
