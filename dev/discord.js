@@ -111,7 +111,8 @@ function queueReviewNotices(posts, now) {
 			items.push({ post, key: `duplicate:${key}:${post.name}`, text: `「${post.name}」和「${post.duplicateOf}」是同一篇（可能是複製的資料夾），兩篇都先停下，請移走多餘的那份。` });
 		}
 		if (post.missedWeek) {
-			items.push({ post, key: `missed:${key}:${post.missedWeek}`, text: `「${post.name}」預定 ${describeDate(post.missedWeek)} 的那一次沒有通過審核，沒有發布，已重新排隊。` });
+			const reason = post.missedApproved ? '已通過，但到補發期限都沒有發出（可能是電腦沒開或 n8n 沒在執行）' : '沒有通過審核，沒有發布';
+			items.push({ post, key: `missed:${key}:${post.missedWeek}`, text: `「${post.name}」預定 ${describeDate(post.missedWeek)} 的那一次${reason}，已重新排隊。` });
 		}
 		if (post.resubmitted && !post.isSaveFailed) {
 			items.push({ post, key: `changed:${key}:${post.resubmitted}`, text: `「${post.name}」通過後素材被修改，已停止發布並重新送審，請在新的送審訊息按 ✅。` });

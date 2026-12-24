@@ -1704,6 +1704,18 @@ const tests = {
 		assert.equal(said(/到 12\/27（日） 23:59 仍未通過，這次就不發/), 1);
 		assert.equal(st('A').schedule.week, '2026-12-28');
 	},
+	async '已通過卻到補發期限都沒發出（例如電腦沒開）：通知一次並重新排隊'() {
+		put('A');
+		await submitted();
+		react(review('A'), '✅');
+		await dsync('2026-12-21T09:37:00');
+		await dexec('2026-12-28T09:30:00');
+		await dsync('2026-12-28T09:32:00');
+		assert.equal(said(/「A」預定 12\/21（一）12:30 的那一次已通過，但到補發期限都沒有發出/), 1);
+		assert.equal(st('A').schedule.week, '2026-12-28');
+		await dexec('2026-12-28T12:30:00');
+		assert(isDone('A'));
+	},
 	async 'PUBLISH_DAYS=1,4：每週兩個空檔，依序排入；錯過的補發到下一個發文日的前一天'() {
 		const env = { PUBLISH_DAYS: '1,4' };
 		put('A');
@@ -2614,6 +2626,34 @@ const tests = {
 		assert.equal(cnt('POST IG/media'), 5);
 		assert.match(row(o, 'A').狀態, /停止重試/);
 		assert.match(row(o, 'A').說明, /bad ratio/);
+	},
+	async '停止重試後調高 MAX_ATTEMPTS 也不會突然發出；attempts 改回 0 才再試'() {
+		const name = '[指定 2026-12-22] A';
+		put(name);
+		await ready([name]);
+		rule = (k) => k === 'POST IG/media' && [400, { error: { message: 'bad ratio', code: 36003 } }];
+		for (let i = 0; i < 7; i++) await exec(`2026-12-22T${12 + i}:30:00`);
+		assert.equal(cnt('POST IG/media'), 5);
+		assert.equal(st(name).stopped, true);
+		rule = null;
+		const o = await exec('2027-01-25T12:30:00', { MAX_ATTEMPTS: '10' });
+		assert.equal(cnt(FEED), 0);
+		assert.match(row(o, name).狀態, /停止重試/);
+		setStatus(name, (s) => (s.attempts = 0));
+		await exec('2027-01-25T13:30:00', { MAX_ATTEMPTS: '10' });
+		assert(isDone(name));
+	},
+	async '部分發布後改了發文日：補發期限照開始發布時的算，不會變長'() {
+		put('A');
+		await ready(['A']);
+		rule = (k) => k === PUB && [400, { error: { message: 'x', code: 9 } }];
+		await exec(MON, { PUBLISH_DAYS: '1,4' });
+		assert.equal(st('A').fb.state, 'done');
+		assert.equal(st('A').until, T('2026-12-24T00:00:00') - 1);
+		rule = null;
+		const o = await exec('2026-12-24T09:30:00', { PUBLISH_DAYS: '1' });
+		assert.equal(cnt(PUB), 1);
+		assert.equal(row(o, 'A').狀態, '部分發布（已逾期）');
 	},
 	async 'IG 發布失敗只補 IG'() {
 		put('A');

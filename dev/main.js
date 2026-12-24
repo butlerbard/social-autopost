@@ -461,8 +461,11 @@ function isValidStatus(status) {
 	if (!status || typeof status !== 'object' || ![status.fb, status.ig].every((item) => item && states.includes(item.state))) {
 		return false;
 	}
-	const { id, schedule, review, attempts } = status;
+	const { id, schedule, review, attempts, until, stopped } = status;
 	if (attempts !== undefined && !(Number.isInteger(attempts) && attempts >= 0)) {
+		return false;
+	}
+	if ((until !== undefined && until !== null && !Number.isFinite(until)) || (stopped !== undefined && typeof stopped !== 'boolean')) {
 		return false;
 	}
 	if (schedule === undefined && review === undefined) {
@@ -847,8 +850,10 @@ function isStarted(post) {
 	return statesOf(post).some((state) => state === 'done' || state === 'publishing');
 }
 
+// 達到上限時記下 stopped，之後調高 MAX_ATTEMPTS 也不會讓很久以前停下的貼文突然發出；attempts 改回 0 就能再試
 function isStopped(post) {
-	return (post.status.attempts || 0) >= MAX_ATTEMPTS;
+	const attempts = post.status.attempts || 0;
+	return attempts >= MAX_ATTEMPTS || (post.status.stopped === true && attempts > 0);
 }
 
 // 在最新一版按了 ❌（放棄貼文）：不排程、不送審，素材改了也不重新送審，取消 ❌ 才恢復
@@ -871,8 +876,12 @@ function isApproved(post) {
 }
 
 // 每週的貼文只在當週有效；所有貼文都不能超過最晚發布時間
+// 開始發布後沿用當時記下的補發期限（status.until），之後改了發文日也不影響
 function deadlineOf(post) {
-	const { schedule } = post.status;
+	const { schedule, until } = post.status;
+	if (isStarted(post) && (Number.isFinite(until) || until === null)) {
+		return Math.min(post.expiresAt, until === null ? Infinity : until);
+	}
 	const weekEnd = schedule && schedule.kind === 'weekly' && schedule.week
 		? toTime(slotEnd(schedule.week)) - 1
 		: Infinity;
@@ -969,8 +978,10 @@ function plan(posts, donePosts, now, config, converted = new Map()) {
 			if (isAbandoned(post)) {
 				Object.assign(schedule, { date: '', week: '' });
 			} else if (isOver || isBroken || now > post.expiresAt) {
-				if (isOver && post.unchanged && !isApproved(post)) {
-					post.missedWeek = schedule.week; // 到補發期限都沒通過審核，通知使用者
+				if (isOver && post.unchanged) {
+					// 到補發期限都沒發出，通知使用者：沒通過審核，或通過了但這段期間沒有檢查（例如電腦沒開）
+					post.missedWeek = schedule.week;
+					post.missedApproved = isApproved(post);
 				}
 				Object.assign(schedule, { date: '', week: '' });
 			}
@@ -1403,7 +1414,14 @@ async function publish(config, post) {
 	}
 	const contents = [...copy.keys()].filter((name) => /^\d+\.jpg$/.test(name)).sort().map((name) => copy.get(name));
 	post.caption = copy.get('text.txt').toString('utf8').replace(/^\uFEFF/, '').trim();
+	if (!isStarted(post)) {
+		const deadline = deadlineOf(post);
+		status.until = Number.isFinite(deadline) ? deadline : null;
+	}
 	status.attempts = (status.attempts || 0) + 1;
+	if (status.attempts >= MAX_ATTEMPTS) {
+		status.stopped = true;
+	}
 	saveStatus(post);
 
 	let containerId;
@@ -1430,6 +1448,9 @@ async function publish(config, post) {
 		if (!fresh.problem) {
 			post.status = fresh.status;
 			post.status.attempts = Math.max(0, (post.status.attempts || 1) - 1);
+			if (post.status.attempts < MAX_ATTEMPTS) {
+				delete post.status.stopped;
+			}
 			saveStatus(post);
 		}
 		post.unchanged = false;
