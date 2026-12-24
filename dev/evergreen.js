@@ -63,6 +63,8 @@ const RESEARCH_RULES = [
 	'- 只能根據提供的搜尋結果，不可加入搜尋結果沒有的事實、數字、年代或人名。',
 	'- 挑和指定的題材類別有關、介紹給一般民眾會有興趣的主題，和霧峰、北溝一帶有關的優先。',
 	'- 不要用：土地或房產買賣、標售、招標、災害或事故報告、新聞事件、活動公告、徵才、論文的謝誌或目錄、內容太少看不出重點的網頁。',
+	'- 不要寫會隨時間改變的內容：產量、排名、占比、人口、價格、補助、營業或開放時間、現任人員、「目前」「最近」的狀況。寫明年份的歷史事實可以寫，年份要一起寫出來。去掉這些後重點不足 2 句的題材就不要選。',
+	'- 適合程度差不多時，優先選日期較新的搜尋結果；日期不明的也可以選，但不要自己推測日期。',
 	'- 每個題材的重點寫 2～4 句完整的句子，使用繁體中文（台灣用語），不要整段照抄，但專有名詞、數字和關鍵用詞照原文（例如原文寫「研究出版」，不要改成「編輯出版」）。',
 	'- 每個題材的重點只能用那個題材列出的搜尋結果（sources）的內容，不要混用其他筆搜尋結果的內容或用詞。',
 	'- 不要加入搜尋結果沒有寫的形容詞、背景知識、地點或因果關係，即使你知道是對的也不要加。原文有「可謂」「約」這類保留的語氣也要保留。',
@@ -220,6 +222,12 @@ function urlKey(url) {
 }
 
 // ---------- 呼叫 Tavily ----------
+// Tavily 估計的發布或更新日期（YYYY-MM-DD）；很多政府網頁查不到，查不到或看不懂時是空白
+function articleDate(value) {
+	const time = typeof value === 'string' ? Date.parse(value) : NaN;
+	return Number.isFinite(time) ? toDate(time) : '';
+}
+
 function tavilySearch(query, domains) {
 	const body = Buffer.from(JSON.stringify({
 		query,
@@ -228,6 +236,7 @@ function tavilySearch(query, domains) {
 		include_domains: domains,
 		topic: 'general',
 		country: 'taiwan',
+		include_published_date: true,
 	}), 'utf8');
 	return new Promise((resolve, reject) => {
 		const fail = (message, extra = {}) => reject(Object.assign(new Error(message), extra));
@@ -264,6 +273,7 @@ function tavilySearch(query, domains) {
 						.filter((item) => item && typeof item.url === 'string' && /^https?:\/\//.test(item.url))
 						.map((item) => ({
 							url: item.url,
+							date: articleDate(item.published_date),
 							title: typeof item.title === 'string' ? item.title.trim() : '',
 							content: typeof item.content === 'string' ? item.content.replace(/\s+/g, ' ').trim() : '',
 						}))
@@ -285,7 +295,7 @@ function researchPrompt(theme, results, existing) {
 		`最多挑 ${TOPICS_PER_THEME} 個題材，不同題材不要用同一筆搜尋結果。`,
 		'',
 		'搜尋結果：',
-		...results.map((item, index) => `[${index + 1}] 標題：${item.title}\n網址：${item.url}\n內容：${item.content.slice(0, 800)}`),
+		...results.map((item, index) => `[${index + 1}] 標題：${item.title}\n日期：${item.date || '不明'}\n網址：${item.url}\n內容：${item.content.slice(0, 800)}`),
 		'',
 		'回覆格式：{"topics":[{"title":"題材名稱（20 字以內）","points":["第一句重點","第二句重點"],"sources":[搜尋結果編號]}]}',
 		'points 的每一個是一句完整的句子，2～4 句。',
@@ -313,12 +323,13 @@ function pickTopics(reply, results, existing) {
 			continue;
 		}
 		const sources = [...new Set(indexes)].map((index) => results[index - 1].url);
+		const dates = Object.fromEntries(sources.map((url) => [url, results.find((result) => result.url === url).date]));
 		if (seen.has(normalizeTitle(title)) || sources.some((url) => taken.has(url)) || topics.length >= TOPICS_PER_THEME) {
 			continue;
 		}
 		seen.add(normalizeTitle(title));
 		sources.forEach((url) => taken.add(url));
-		topics.push({ title, points, sources });
+		topics.push({ title, points, sources, dates });
 	}
 	return topics;
 }
@@ -344,7 +355,7 @@ function topicNote(theme, topic, now) {
 	return [
 		`# 常青題材：程式依網路搜尋結果自動整理（${toDate(now)}），內容可能有誤，用到時會送審，請對照出處確認。`,
 		`# 常青主題：${theme.name}`,
-		...topic.sources.map((url) => `# 出處：${url}`),
+		...topic.sources.map((url) => `# 出處：${url} （文章日期：${topic.dates[url] || '不明'}）`),
 		'',
 		'類型：知識',
 		`主題：${topic.title}`,
@@ -421,6 +432,8 @@ async function findTopics(settings, state, now, notes) {
 			break;
 		}
 		if (results.length) {
+			// 新的排前面，日期不明的排最後（同樣條件照搜尋的相關程度）
+			results.sort((a, b) => (a.date === b.date ? 0 : a.date < b.date ? 1 : -1));
 			let reply;
 			try {
 				reply = await geminiRequest(researchPrompt(theme, results, titles), RESEARCH_RULES, 0.4);

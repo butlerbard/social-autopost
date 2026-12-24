@@ -27,7 +27,7 @@ function validCardStatus({ evergreen, cards }) {
 		&& list.every((item, i) => item && cardText(item.title) && typeof item.body === 'string'
 			&& (i === 0 ? item.kind === 'cover' : i < list.length - 1 ? item.kind === 'point'
 				: item.kind === 'end' || (list.length === 5 && item.kind === 'point'))
-			&& (item.kind === 'end' || cardText(item.body)));
+			&& (item.kind !== 'point' || cardText(item.body)));
 }
 
 function topicTheme(text) {
@@ -48,6 +48,9 @@ function readCards(post, content) {
 	post.cardTheme = topicTheme(text);
 	post.series = post.cardTheme || post.status.evergreen.theme;
 	post.sources = [...text.matchAll(/^#\s*出處[：:][ \t]*(\S+)/gm)].map((m) => m[1]);
+	// 送審訊息用：網址加上文章日期，舊題材沒有記日期時寫不明
+	post.sourceLines = [...text.matchAll(/^#\s*出處[：:][ \t]*(\S+)(?:[ \t]+（文章日期：(\d{4}-\d{2}-\d{2})）)?/gm)]
+		.map((m) => `${m[1]} （文章日期：${m[2] || '不明'}）`);
 	post.cardFields = post.note;
 	post.noteHash = content && sha256(content);
 }
@@ -56,14 +59,14 @@ function newCards(post, result) {
 	const { topic, points } = post.cardFields;
 	const short = (value, max, fallback) => cardText(value) && !/[\r\n]/.test(value) && [...value.trim()].length <= max ? value.trim() : fallback;
 	const title = topic || post.status.evergreen.topic;
-	const items = [{ kind: 'cover', title: short(result.cover, 10, title), body: title }];
+	const items = [{ kind: 'cover', title: short(result.cover, 10, title), body: '' }];
 	const headings = Array.isArray(result.headings) ? result.headings : [];
 	points.split('\n').slice(0, 4).forEach((body, i) => {
 		items.push({ kind: 'point', title: short(headings[i], 10, `重點 ${i + 1}`), body });
 	});
 	if (items.length < 5) {
 		const domains = post.sources.map((url) => url.replace(/^https?:\/\//i, '').split(/[/?#]/)[0]);
-		items.push({ kind: 'end', title: short(result.question, 30, '你還想了解哪些故事？'), body: [...new Set(domains)].join('、') });
+		items.push({ kind: 'end', title: short(result.question, 30, '你還想了解哪些故事？'), body: domains.length ? `資料來源：${[...new Set(domains)].join('、')}` : '' });
 	}
 	let color = '#2f5d50';
 	try {
@@ -146,7 +149,8 @@ function layoutCard(item, i, series) {
 	const top = 650 - Math.floor((body.lines.length - 1) * gap / 2);
 	return {
 		label: series, labelSize: label.size, title: title.lines.join('\n'), titleSize: title.size,
-		titleY: title.lines.length === 1 ? 315 : 255, bodySize: body.size,
+		// 封面沒有內文，標題放在畫面中間
+		titleY: (title.lines.length === 1 ? 315 : 255) + (i === 0 && !item.body ? 230 : 0), bodySize: body.size,
 		rows: Array.from({ length: CARD_ROWS }, (_, index) => ({ text: body.lines[index] || '', y: body.lines[index] ? top + gap * index : 660 })),
 	};
 }

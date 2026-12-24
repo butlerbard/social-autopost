@@ -1035,10 +1035,10 @@ function buildReview(post, copy, marker) {
 	const caption = copy.get('text.txt').toString('utf8').replace(/^\uFEFF/, '').trim();
 	const embeds = [{ title: 'FB 和 IG 文案（兩邊相同）', description: caption.slice(0, 4000) }];
 	if (post.status.evergreen) {
-		embeds.push({ title: '常青補位出處', description: post.sources.join('\n') || 'note.txt 未列出出處' });
+		embeds.push({ title: '常青補位出處', description: post.sourceLines.join('\n') || 'note.txt 未列出出處' });
 	}
 	if (post.useCards) {
-		const description = post.status.cards.items.map(({ title, body }, i) => `圖卡${i + 1}標題：${title}\n圖卡${i + 1}內文：${body}`).join('\n\n');
+		const description = post.status.cards.items.map(({ title, body }, i) => `圖卡${i + 1}標題：${title}${body ? `\n圖卡${i + 1}內文：${body}` : ''}`).join('\n\n');
 		embeds.push({ title: '修改圖卡請照下列格式留言，可一次改多項', description });
 	}
 	const note = copy.has('note.txt') ? noteForReview(copy.get('note.txt')) : '';

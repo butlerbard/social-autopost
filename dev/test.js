@@ -832,7 +832,11 @@ const tests = {
 		const { cards, review: r } = st('A');
 		assert.equal(cards.color, '#7a4b2a');
 		assert.deepEqual(cards.items.map((item) => item.title), ['封面', '甲', '乙', '你知道嗎？']);
-		assert.equal(cards.items[3].body, 'example.gov.tw');
+		assert.equal(cards.items[3].body, '資料來源：example.gov.tw');
+		assert.equal(cards.items[0].body, '');
+		assert.match(JSON.stringify(m.embeds), /page （文章日期：不明）/);
+		assert.doesNotMatch(JSON.stringify(m.embeds), /圖卡1內文/);
+		assert.match(gm.calls[0].prompt, /不要問重點裡已經有答案的問題/);
 		assert.equal(cards.drawn, cards.version);
 		assert(r.source['圖卡-1.jpg'] && r.copy['04.jpg']);
 		assert(m.content.length <= 2000 && m.content.includes('常青補位') && m.content.includes('請對照出處確認內容'));
@@ -855,7 +859,7 @@ const tests = {
 			assert.equal(cards.items[0].title, '北溝故事');
 			assert.equal(cards.items[1].title, '重點 1');
 			assert.equal(cards.items[4].kind, i === 3 ? 'end' : 'point');
-			assert.equal(cards.items[4].body, i === 3 ? 'example.gov.tw' : '第4');
+			assert.equal(cards.items[4].body, i === 3 ? '資料來源：example.gov.tw' : '第4');
 			assert.equal(cards.drawn, i - 2);
 			points.push('第' + (i + 1));
 		}
@@ -3977,7 +3981,7 @@ const tests = {
 		assert(research()[0].system.includes('只能根據提供的搜尋結果'));
 		assert.deepEqual(topicsIn().sort(), ['農業與產業-霧峰 桐林 農業 特產', '歷史與文化-霧峰 北溝 故宮 文物', '生態與自然-霧峰 北溝 生態'].sort());
 		const note = fs.readFileSync(`${EG()}/生態與自然-霧峰 北溝 生態/note.txt`, 'utf8');
-		assert(note.includes('# 出處：https://www.example.gov.tw/%E9%9C%A7%E5%B3%B0-%E5%8C%97%E6%BA%9D-%E7%94%9F%E6%85%8B/1\r\n'));
+		assert(note.includes('# 出處：https://www.example.gov.tw/%E9%9C%A7%E5%B3%B0-%E5%8C%97%E6%BA%9D-%E7%94%9F%E6%85%8B/1 （文章日期：不明）\r\n'));
 		assert(note.includes('類型：知識\r\n主題：霧峰 北溝 生態\r\n重點：第一句重點。\r\n重點：第二句重點。'));
 		assert(!note.includes('/2'));
 		// 不會被排程或送審
@@ -3987,6 +3991,27 @@ const tests = {
 		await dsync('2026-12-21T12:32:00', TENV);
 		assert.equal(said(/新增了 3 個常青題材/), 1);
 		assert.equal(said(/生態與自然：霧峰 北溝 生態/), 1);
+	},
+	async '常青題材：新的文章排前面，日期不明的排最後，日期寫進出處'() {
+		writeSettings('限定網站：gov.tw\n主題：歷史\n關鍵字：北溝');
+		const page = (n, date) => ({ title: `文章${n}`, url: `https://a.gov.tw/${n}`, content: `內容${n}`, published_date: date });
+		tv.rule = () => ({ results: [page(1, null), page(2, 'Mon, 24 Jul 2023 00:00:00 GMT'), page(3, '看不懂'), page(4, 'Thu, 06 Nov 2025 00:00:00 GMT')] });
+		gm.rule = () => ({ topics: [{ title: '新題材', points: ['第一句。', '第二句。'], sources: [1, 3] }] });
+		await dexec(MON, TENV);
+		assert.equal(tv.calls[0].include_published_date, true);
+		const [call] = research();
+		assert.deepEqual([...call.prompt.matchAll(/標題：(文章\d)\n日期：(\S+)/g)].map((m) => m[1] + m[2]), ['文章42025-11-06', '文章22023-07-24', '文章1不明', '文章3不明']);
+		assert(call.system.includes('不要寫會隨時間改變的內容') && call.system.includes('優先選日期較新的'));
+		const note = fs.readFileSync(`${EG()}/歷史-新題材/note.txt`, 'utf8');
+		assert(note.includes('# 出處：https://a.gov.tw/4 （文章日期：2025-11-06）\r\n# 出處：https://a.gov.tw/1 （文章日期：不明）'));
+	},
+	async '圖卡：出處有文章日期時送審訊息照樣列出，圖卡只寫網域'() {
+		putCards();
+		edit('A', 'note.txt', cardNote(['甲。', '乙。']).replace('/page', '/page （文章日期：2025-11-06）'));
+		await dexec(cardTime, GENV);
+		await submitted('2026-12-21T09:30:00', GENV);
+		assert.match(JSON.stringify(review('A').embeds), /https:\/\/example.gov.tw\/page （文章日期：2025-11-06）/);
+		assert.equal(st('A').cards.items[3].body, '資料來源：example.gov.tw');
 	},
 	async '常青題材：一天內不重找；隔天從下一個主題接著找，用過的網址不再交給 Gemini'() {
 		await dexec(MON, TENV);

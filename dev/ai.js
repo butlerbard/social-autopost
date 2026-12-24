@@ -276,7 +276,7 @@ function firstDraftPrompt(post, now, feedback, content) {
 		...(post.useCards ? [
 			'- cover：圖卡封面短標題，10 字內',
 			'- headings：依序為每個重點各寫一個 10 字內小標，回傳字串陣列',
-			'- question：30 字內的一句互動問題',
+			'- question：30 字內的一句互動問題，問讀者自己的經驗、回憶或想法（例如去過哪裡、最喜歡哪一個），不要問重點裡已經有答案的問題',
 		] : []),
 		'- opening：開頭一句話，吸引人往下看',
 		'- body：內容 2～4 句；closing：結尾一句，例如邀請或互動問題',
