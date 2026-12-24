@@ -30,6 +30,7 @@ const server = http.createServer((q, r) => {
 		const body = Buffer.concat(b);
 		if (q.url.startsWith('/api/v10/')) return discordHandle(q, body, r);
 		if (q.url.startsWith('/v1beta/models/')) return geminiHandle(q, body, r);
+		if (q.url === '/search') return tavilyHandle(q, body, r);
 		const u = q.url.split('?')[0].replace(/^\/v\d+\.0\//, ''),
 			key = `${q.method} ${u}`;
 		calls.push({
@@ -437,8 +438,36 @@ function geminiHandle(q, body, r) {
 		r.statusCode = out[0];
 		return r.end(JSON.stringify(out[1]));
 	}
+	if (!out && prompt.startsWith('題材類別：')) out = { topics: [{ title: (/\[1\] 標題：(.*) 介紹/.exec(prompt) || [])[1], points: ['第一句重點。', '第二句重點。'], sources: [1] }] };
 	if (!out) out = prompt.startsWith('請依下面的 note.txt') ? DRAFT_OK : { caption: oldCaption(prompt).replace(/\n(#[^\n]*)$/, '（新寫法）\n$1') };
 	r.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(out) }] }, finishReason: 'STOP' }] }));
+}
+// ---------- 模擬的 Tavily ----------
+// tv.rule(payload) 可回傳 'drop'（斷線）、[狀態碼, 內容] 或回應內容；沒有回傳時每次搜尋給 2 筆結果
+let tv;
+const TENV = { ...GENV, TAVILY_API_KEY: 'tvly-test' };
+function tavilyHandle(q, body, r) {
+	const payload = JSON.parse(body.toString('utf8'));
+	tv.calls.push({ auth: q.headers.authorization, ...payload });
+	let out = tv.rule ? tv.rule(payload) : undefined;
+	if (out === 'drop') return q.socket.destroy();
+	if (Array.isArray(out)) {
+		r.statusCode = out[0];
+		return r.end(JSON.stringify(out[1]));
+	}
+	if (!out) {
+		const slug = encodeURIComponent(payload.query.replace(/\s+/g, '-'));
+		out = { results: [1, 2].map((i) => ({ title: `${payload.query} 介紹${i}`, url: `https://www.example.gov.tw/${slug}/${i}`, content: `${payload.query} 的說明${i}`, score: 0.5 })) };
+	}
+	r.end(JSON.stringify(out));
+}
+const EG = () => `${base}/_常青內容`;
+const topicsIn = () => (fs.existsSync(EG()) ? fs.readdirSync(EG()).filter((f) => fs.statSync(`${EG()}/${f}`).isDirectory()) : []);
+const egState = () => JSON.parse(fs.readFileSync(`${base}/.evergreen.json`, 'utf8'));
+const research = () => gm.calls.filter((c) => c.prompt.startsWith('題材類別：'));
+function writeSettings(text) {
+	fs.mkdirSync(EG(), { recursive: true });
+	fs.writeFileSync(`${EG()}/題材設定.txt`, text);
 }
 const NOTE_FULL = '# 說明不要傳\n類型：宣傳\n主題：生態導覽\n日期和時間：2027-01-16 09:00\n地點：桐林社區\n重點：認識北溝溪的螢火蟲\n報名方式：https://forms.gle/x\n最晚發布時間：2027-01-14 18:00';
 const draftOf = (name, n = 1) => fs.readFileSync(`${base}/${name}/draft-v${n}.txt`, 'utf8');
@@ -3375,6 +3404,252 @@ const tests = {
 		assert.equal(st(name).review.version, 1);
 		assert.equal(gm.calls.length, 1);
 	},
+	// ---------- 常青題材 ----------
+	async '常青題材：沒有題材時放入設定檔、照設定搜尋並存成題材，出處只用搜尋結果，在 Discord 通知'() {
+		await dexec(MON, TENV);
+		const settings = fs.readFileSync(`${EG()}/題材設定.txt`, 'utf8');
+		assert(settings.includes('\r\n限定網站：gov.tw、edu.tw\r\n') && settings.includes('主題：銀髮生活'));
+		// 主題輪流，每個主題用 2 行關鍵字，最多 6 次：生態 2、歷史 2、農業 1，銀髮要 2 次會超過，留到下次
+		assert.deepEqual(tv.calls.map((c) => c.query), ['霧峰 北溝 生態', '桐林 九九峰 動物 植物', '霧峰 北溝 故宮 文物', '桐林 吉峰 甲寅 地名由來', '霧峰 桐林 農業 特產']);
+		assert(tv.calls.every((c) => c.auth === 'Bearer tvly-test' && c.include_domains.join() === 'gov.tw,edu.tw'));
+		assert.equal(research().length, 3);
+		assert(research()[0].system.includes('只能根據提供的搜尋結果'));
+		assert.deepEqual(topicsIn().sort(), ['農業與產業-霧峰 桐林 農業 特產', '歷史與文化-霧峰 北溝 故宮 文物', '生態與自然-霧峰 北溝 生態'].sort());
+		const note = fs.readFileSync(`${EG()}/生態與自然-霧峰 北溝 生態/note.txt`, 'utf8');
+		assert(note.includes('# 出處：https://www.example.gov.tw/%E9%9C%A7%E5%B3%B0-%E5%8C%97%E6%BA%9D-%E7%94%9F%E6%85%8B/1\r\n'));
+		assert(note.includes('類型：知識\r\n主題：霧峰 北溝 生態\r\n重點：第一句重點。\r\n重點：第二句重點。'));
+		assert(!note.includes('/2'));
+		// 不會被排程或送審
+		assert.equal(reviews().length, 0);
+		assert.equal(egState().theme, '銀髮生活');
+		assert.equal(egState().nextSearchAt, T(MON) + 24 * 3600 * 1000);
+		await dsync('2026-12-21T12:32:00', TENV);
+		assert.equal(said(/新增了 3 個常青題材/), 1);
+		assert.equal(said(/生態與自然：霧峰 北溝 生態/), 1);
+	},
+	async '常青題材：一天內不重找；隔天從下一個主題接著找，用過的網址不再交給 Gemini'() {
+		await dexec(MON, TENV);
+		await dexec('2026-12-21T18:30:00', TENV);
+		assert.equal(tv.calls.length, 5);
+		tv.calls = [];
+		gm.calls = [];
+		await dexec('2026-12-22T12:30:00', TENV);
+		assert.deepEqual(tv.calls.map((c) => c.query), ['霧峰 社區照顧關懷據點 長輩', '台中 銀髮 健康促進 活動', '霧峰 北溝 生態', '桐林 九九峰 動物 植物', '霧峰 北溝 故宮 文物', '桐林 吉峰 甲寅 地名由來']);
+		const eco = research().find((c) => c.prompt.startsWith('題材類別：生態與自然'));
+		const slug = encodeURIComponent('霧峰-北溝-生態');
+		assert(!eco.prompt.includes(`${slug}/1`) && eco.prompt.includes(`${slug}/2`));
+		assert(eco.prompt.includes('已經有的題材（不要重複）：') && eco.prompt.includes('霧峰 北溝 故宮 文物'));
+		assert(topicsIn().includes('銀髮生活-霧峰 社區照顧關懷據點 長輩'));
+		assert.equal(topicsIn().length, 4);
+	},
+	async '常青題材：已有 EVERGREEN_LOW 個題材就不找'() {
+		for (let i = 1; i <= 2; i++) {
+			fs.mkdirSync(`${EG()}/題材${i}`, { recursive: true });
+			fs.writeFileSync(`${EG()}/題材${i}/note.txt`, `主題：題材${i}`);
+		}
+		fs.mkdirSync(`${EG()}/沒有 note 的資料夾`);
+		await dexec(MON, { ...TENV, EVERGREEN_LOW: '2' });
+		assert.equal(tv.calls.length, 0);
+		await dexec('2026-12-21T13:30:00', { ...TENV, EVERGREEN_LOW: '3' });
+		assert.equal(tv.calls.length, 5);
+		assert(research()[0].prompt.includes('題材1、題材2'));
+	},
+	async '常青題材：使用者自訂的主題、關鍵字和限定網站'() {
+		writeSettings('# 說明\n限定網站：https://Example.org/ , npm.gov.tw\n\n主題：自訂主題\n顏色：\n關鍵字：甲　乙   丙\n');
+		await dexec(MON, TENV);
+		assert.deepEqual(tv.calls.map((c) => [c.query, c.include_domains.join()]), [['甲 乙 丙', 'example.org,npm.gov.tw']]);
+		assert.deepEqual(topicsIn(), ['自訂主題-甲 乙 丙']);
+	},
+	async '常青題材：題材設定.txt 寫錯時說明第幾行，暫停找題材'() {
+		const cases = [
+			['限定網站：gov.tw\n主題：A\n關鍵：x\n', /第 3 行看不懂：「關鍵：x」/],
+			['限定網站：gov.tw\n關鍵字：x\n', /第 2 行的「關鍵字：」上面沒有「主題：」/],
+			['限定網站：gov.tw\n主題：A\n顏色：綠色\n關鍵字：x\n', /第 3 行的顏色「綠色」格式不對/],
+			['限定網站：gov.tw\n主題：A\n關鍵字：x\n主題：B\n', /第 4 行的主題「B」下面沒有「關鍵字：」/],
+			['主題：A\n關鍵字：x\n', /缺少「限定網站：」/],
+			['限定網站：gov.tw\n限定網站：edu.tw\n主題：A\n關鍵字：x\n', /第 2 行又寫了一次/],
+			['限定網站：政府網站\n主題：A\n關鍵字：x\n', /「政府網站」不是網站名稱/],
+			['限定網站：gov.tw\n主題：A\n關鍵字：x\n主題：A\n關鍵字：y\n', /第 4 行的主題「A」重複了/],
+			['限定網站：gov.tw\n# 只有說明\n', /沒有任何「主題：」/],
+		];
+		for (const [i, [text, re]] of cases.entries()) {
+			writeSettings(text);
+			const o = await dexec(`2026-12-21T0${i}:30:00`, TENV);
+			assert(o[0].json.結果.some((t) => /題材設定\.txt 有錯/.test(t)), text);
+			await dsync(`2026-12-21T0${i}:32:00`, TENV);
+			assert.equal(said(re), 1, String(re));
+		}
+		assert.equal(tv.calls.length, 0);
+		assert(!fs.existsSync(`${base}/.evergreen.json`));
+	},
+	async '常青題材：Gemini 回覆的出處不在搜尋結果、格式不對或重複的題材都不收'() {
+		gm.rule = (prompt) => prompt.startsWith('題材類別：') && {
+			topics: [
+				{ title: '出處超出範圍', points: ['句子。', '句子。'], sources: [3] },
+				{ title: '出處是網址', points: ['句子。', '句子。'], sources: ['https://fake.gov.tw'] },
+				{ title: '沒有出處', points: ['句子。', '句子。'], sources: [] },
+				{ title: '只有一句重點', points: ['句子。'], sources: [1] },
+				{ title: '重點太多', points: ['一。', '二。', '三。', '四。', '五。'], sources: [1] },
+				{ title: '這是一個超過三十個字的題材名稱這是一個超過三十個字的題材名稱啊', points: ['句子。', '句子。'], sources: [1] },
+				{ title: '可以用的題材', points: ['句子。', '地點：句子開頭像項目名稱。'], sources: [2, 2] },
+				{ title: '可以用的題材！', points: ['重複。', '重複。'], sources: [1] },
+				{ title: '和上一個用同一個網頁', points: ['句子。', '句子。'], sources: [2] },
+			],
+		};
+		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：x\n');
+		await dexec(MON, TENV);
+		assert.deepEqual(topicsIn(), ['A-可以用的題材']);
+		const note = fs.readFileSync(`${EG()}/A-可以用的題材/note.txt`, 'utf8');
+		assert.equal(note.match(/# 出處：/g).length, 1);
+		assert(note.includes('# 出處：https://www.example.gov.tw/x/2'));
+		// 每句都有「重點：」，不會被當成「地點」
+		assert(note.includes('重點：句子。\r\n重點：地點：句子開頭像項目名稱。'));
+	},
+	async '常青題材：題材名稱有不能當資料夾名稱的字元、同名時加編號'() {
+		fs.mkdirSync(`${EG()}/A-一半二`, { recursive: true });
+		gm.rule = (prompt) => prompt.startsWith('題材類別：') && { topics: [{ title: '一半/二', points: ['句子。', '句子。'], sources: [1] }] };
+		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：x\n');
+		await dexec(MON, TENV);
+		assert(topicsIn().includes('A-一半二（2）'));
+		// Windows 的保留名稱、截斷後結尾是句點
+		gm.rule = (prompt) => prompt.startsWith('題材類別：') && { topics: [{ title: prompt.includes('CON') ? '資料' : '資料二', points: ['句子。', '句子。'], sources: [2] }] };
+		writeSettings(`限定網站：gov.tw\n主題：CON.甲\n關鍵字：y\n主題：${'乙'.repeat(59)}.丙\n關鍵字：z\n`);
+		await dexec('2026-12-22T12:30:00', TENV);
+		assert(topicsIn().includes('題材-CON.甲-資料'));
+		// 截到 60 個字剛好以句點結尾，去掉句點
+		assert(topicsIn().includes('乙'.repeat(59)));
+	},
+	async '常青題材：Tavily 金鑰錯誤時通知、隔天再試，發布照常'() {
+		put('A');
+		await ready(['A']);
+		tv.rule = () => [401, { detail: { error: 'Unauthorized' } }];
+		const o = await exec(MON, TENV);
+		assert.equal(cnt(FEED), 1);
+		assert(o[0].json.結果.some((t) => /中途停止：Tavily 金鑰無效/.test(t)));
+		assert.equal(tv.calls.length, 1);
+		assert.equal(egState().nextSearchAt, T(MON) + 24 * 3600 * 1000);
+		assert.equal(topicsIn().length, 0);
+	},
+	async '常青題材：Tavily 暫時連不上，一小時後再試；額度用完時通知'() {
+		tv.rule = () => [500, {}];
+		await dexec(MON, TENV);
+		assert.equal(egState().nextSearchAt, T(MON) + 3600 * 1000);
+		await dexec('2026-12-21T13:00:00', TENV);
+		assert.equal(tv.calls.length, 1);
+		// 連續 3 次暫時失敗就改成隔天
+		await dexec('2026-12-21T13:30:00', TENV);
+		await dexec('2026-12-21T14:30:00', TENV);
+		assert.equal(tv.calls.length, 3);
+		assert.equal(egState().nextSearchAt, T('2026-12-21T14:30:00') + 24 * 3600 * 1000);
+		tv.rule = () => [432, { detail: { error: 'limit' } }];
+		await dexec('2026-12-22T14:30:00', TENV);
+		assert.equal(tv.calls.length, 4);
+		assert.equal(egState().failures, 0);
+		await dsync('2026-12-22T14:32:00', TENV);
+		assert.equal(said(/找常青題材失敗：Tavily 這個月的免費額度用完了/), 1);
+	},
+	async '常青題材：Gemini 回覆無法解析時隔天再試，不每小時重花搜尋點數'() {
+		gm.rule = (prompt) => prompt.startsWith('題材類別：') && 'drop';
+		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：x\n');
+		await dexec(MON, TENV);
+		// 已經花了搜尋點數，Gemini 暫時連不上也隔天再試；主題沒做完，下次從同一個主題、同一行關鍵字接著做
+		assert.equal(egState().nextSearchAt, T(MON) + 24 * 3600 * 1000);
+		assert.equal(egState().cursors.A, 0);
+		await dexec('2026-12-21T13:30:00', TENV);
+		assert.equal(tv.calls.length, 1);
+		gm.rule = (prompt) => prompt.startsWith('題材類別：') && [200, { candidates: [{ content: { parts: [{ text: '不是 JSON' }] } }] }];
+		await dexec('2026-12-22T12:30:00', TENV);
+		assert.equal(egState().nextSearchAt, T('2026-12-22T12:30:00') + 24 * 3600 * 1000);
+		await dexec('2026-12-22T13:30:00', TENV);
+		assert.equal(tv.calls.length, 2);
+	},
+	async '常青題材：搜尋到一半失敗時，關鍵字只往後移成功的行數，下次從同一個主題接著找'() {
+		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：a1\n關鍵字：a2\n關鍵字：a3\n主題：B\n關鍵字：b1\n');
+		tv.rule = (payload) => (payload.query === 'a2' ? [500, {}] : undefined);
+		await dexec(MON, TENV);
+		assert.deepEqual(tv.calls.map((c) => c.query), ['a1', 'a2']);
+		assert.equal(egState().cursors.A, 1);
+		assert.equal(egState().theme, '');
+		assert.equal(research().length, 0);
+		tv.rule = null;
+		await dexec('2026-12-21T13:30:00', TENV);
+		assert.deepEqual(tv.calls.slice(2).map((c) => c.query), ['a2', 'a3', 'b1']);
+	},
+	async '常青題材：題材移走後不再找同名的；紀錄檔壞掉時從 note.txt 補回用過的網址'() {
+		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：x\n');
+		gm.rule = (prompt) => prompt.startsWith('題材類別：') && { topics: [{ title: '北溝故宮', points: ['句子。', '句子。'], sources: [1] }] };
+		await dexec(MON, TENV);
+		assert.deepEqual(topicsIn(), ['A-北溝故宮']);
+		fs.renameSync(`${EG()}/A-北溝故宮`, `${base}/_移走`);
+		tv.rule = () => ({ results: [{ title: '別的網頁', url: 'https://other.gov.tw/1', content: '內容' }] });
+		await dexec('2026-12-22T12:30:00', TENV);
+		assert.equal(topicsIn().length, 0);
+		assert(research()[1].prompt.includes('已經有的題材（不要重複）：北溝故宮'));
+		// 紀錄檔壞掉：用過的網址從現有題材的「# 出處：」補回來
+		fs.renameSync(`${base}/_移走`, `${EG()}/A-北溝故宮`);
+		fs.writeFileSync(`${base}/.evergreen.json`, '{壞掉');
+		tv.rule = null;
+		await dexec('2026-12-23T12:30:00', TENV);
+		assert(!research()[2].prompt.includes('example.gov.tw/x/1') && research()[2].prompt.includes('example.gov.tw/x/2'));
+	},
+	async '常青題材：題材存檔失敗時通知原因，不留下不完整的題材，也不說「沒有找到」'() {
+		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：x\n');
+		const write = fs.writeFileSync;
+		fs.writeFileSync = (file, ...rest) => {
+			if (String(file).endsWith('note.txt.tmp')) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+			return write(file, ...rest);
+		};
+		try {
+			await dexec(MON, TENV);
+		} finally {
+			fs.writeFileSync = write;
+		}
+		assert.equal(topicsIn().length, 0);
+		await dsync('2026-12-21T12:32:00', TENV);
+		assert.equal(said(/常青題材存檔失敗.*\n- 霧峰|常青題材存檔失敗[\s\S]*ENOSPC/), 1);
+		assert.equal(said(/沒有找到適合的常青題材/), 0);
+	},
+	async '常青題材：設定檔改好後再寫錯同樣的地方，會再通知'() {
+		writeSettings('限定網站：gov.tw\n主題：A\n');
+		await dexec(MON, TENV);
+		await dsync('2026-12-21T12:32:00', TENV);
+		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：x\n');
+		await dexec('2026-12-21T13:30:00', TENV);
+		writeSettings('限定網站：gov.tw\n主題：A\n');
+		await dexec('2026-12-22T13:30:00', TENV);
+		await dsync('2026-12-22T13:32:00', TENV);
+		assert.equal(said(/主題「A」下面沒有「關鍵字：」/), 2);
+	},
+	async '常青題材：Tavily 拒絕搜尋要求（400）時通知檢查設定，隔天再試'() {
+		tv.rule = () => [400, { detail: { error: 'bad' } }];
+		await dexec(MON, TENV);
+		assert.equal(egState().nextSearchAt, T(MON) + 24 * 3600 * 1000);
+		await dsync('2026-12-21T12:32:00', TENV);
+		assert.equal(said(/Tavily 拒絕這次搜尋（HTTP 400）/), 1);
+	},
+	async '常青題材：Gemini 額度用完時暫停，不存題材'() {
+		gm.rule = (prompt) => prompt.startsWith('題材類別：') && [429, { error: { message: 'quota' } }];
+		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：x\n主題：B\n關鍵字：y\n');
+		await dexec(MON, TENV);
+		assert.equal(tv.calls.length, 1);
+		assert.equal(topicsIn().length, 0);
+		assert.equal(egState().nextSearchAt, T(MON) + 24 * 3600 * 1000);
+	},
+	async '常青題材：試跑、沒有 Tavily 金鑰、EVERGREEN_LOW=0 都不找，也不建立設定檔'() {
+		await exec(MON, { ...TENV, DRY_RUN: 'true' });
+		await dexec('2026-12-21T13:30:00', GENV);
+		await dexec('2026-12-21T14:30:00', { ...TENV, EVERGREEN_LOW: '0' });
+		assert.equal(tv.calls.length, 0);
+		assert(!fs.existsSync(EG()));
+		await assert.rejects(() => exec(MON, { ...TENV, EVERGREEN_LOW: '51' }), /EVERGREEN_LOW 必須是 0 到 50/);
+	},
+	async '常青題材：有 Tavily 金鑰但沒設定 Gemini 時通知一次'() {
+		await dexec(MON, { TAVILY_API_KEY: 'tvly-test' });
+		await dexec('2026-12-21T13:30:00', { TAVILY_API_KEY: 'tvly-test' });
+		await dsync('2026-12-21T13:32:00', { TAVILY_API_KEY: 'tvly-test' });
+		assert.equal(tv.calls.length, 0);
+		assert.equal(said(/已填 \.env 的 TAVILY_API_KEY，但沒有設定 Gemini/), 1);
+	},
 	async '正式模式缺 token 會報錯'() {
 		await assert.rejects(() => exec(MON, { META_PAGE_TOKEN: '' }));
 	},
@@ -3388,6 +3663,7 @@ server.listen(0, '127.0.0.1', async () => {
 		rule = null;
 		resetDiscord();
 		gm = { calls: [], rule: null };
+		tv = { calls: [], rule: null };
 		convertRule = null;
 		try {
 			await t();

@@ -98,6 +98,23 @@ function notify(items) {
 	}
 }
 
+// 問題解決後忘掉通知紀錄（key 以 prefix 開頭的），同樣的問題再發生時會再通知
+function forgetNotices(prefix) {
+	if (config.dryRun || config.discord.state !== 'on') {
+		return;
+	}
+	try {
+		const state = readDiscordState();
+		const kept = state.sent.filter((key) => !key.startsWith(prefix));
+		if (kept.length !== state.sent.length) {
+			state.sent = kept;
+			saveDiscordState(state);
+		}
+	} catch (error) {
+		// 忘不掉只會讓同樣的問題下次不再通知
+	}
+}
+
 function describeDate(date) {
 	const [, month, day] = date.split('-').map(Number);
 	const weekday = '日一二三四五六'[new Date(`${date}T00:00:00Z`).getUTCDay()];

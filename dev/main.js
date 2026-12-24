@@ -209,6 +209,8 @@ function readConfig() {
 	const key = readEnv('GEMINI_API_KEY');
 	const model = readEnv('GEMINI_MODEL');
 	config.ai = { key, model, on: Boolean(key && model) };
+	// 常青題材：有 Tavily 金鑰才自動找題材；EVERGREEN_LOW 是題材少於幾個就找，0 代表不找
+	config.evergreen = { key: readEnv('TAVILY_API_KEY'), low: readNumber('EVERGREEN_LOW', 5, 0, 50) };
 	return config;
 }
 
@@ -1872,6 +1874,7 @@ function clearConfigError() {
 }
 
 // ---------- 開始執行 ----------
+const RUN_STARTED = Date.now(); // 整個 Code 節點開始的時間，找常青題材時用來避免逾時
 let config;
 try {
 	config = readConfig();
@@ -1925,6 +1928,12 @@ try {
 	const mode = config.dryRun ? '試跑' : '正式發布';
 	if (!isSubmit) {
 		const { notes, preview, convert } = await run(config, now);
+		// 發布做完才找常青題材，出錯也不影響發布
+		try {
+			notes.push(...await refillEvergreen(now));
+		} catch (error) {
+			notes.push(`找常青題材時出錯：${error.message}`);
+		}
 		return [{ json: { 模式: mode, 結果: notes, 預覽: preview || null, convert } }];
 	}
 	// 沒有照片要轉檔時，輸入的是「檢查並發布」的結果，不會有 profile

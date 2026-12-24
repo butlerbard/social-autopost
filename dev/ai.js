@@ -123,11 +123,12 @@ function describeAiWaiting(post) {
 }
 
 // ---------- 呼叫 Gemini ----------
-function geminiRequest(prompt) {
+// rules：給 Gemini 的規則，預設是寫文案的規則（常青題材用另一套）
+function geminiRequest(prompt, rules = AI_RULES, temperature = 0.7) {
 	const body = Buffer.from(JSON.stringify({
-		systemInstruction: { parts: [{ text: AI_RULES }] },
+		systemInstruction: { parts: [{ text: rules }] },
 		contents: [{ role: 'user', parts: [{ text: prompt }] }],
-		generationConfig: { responseMimeType: 'application/json', temperature: 0.7 },
+		generationConfig: { responseMimeType: 'application/json', temperature },
 	}), 'utf8');
 	aiCalls += 1;
 	return new Promise((resolve, reject) => {
