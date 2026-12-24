@@ -28,7 +28,7 @@ foreach ($name in 'FB_PAGE_ID', 'IG_USER_ID', 'META_PAGE_TOKEN') {
 
 $version = $settings['GRAPH_VERSION']
 if (-not $version) {
-	$version = 'v26.0'
+	$version = 'v27.0'
 }
 
 function Get-Meta([string]$Path) {
