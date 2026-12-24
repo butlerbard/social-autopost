@@ -30,7 +30,7 @@ const note = (text) => ({ notes: text, notesInFlow: true });
 const keepGoing = { onError: 'continueRegularOutput', alwaysOutputData: true };
 const main = (name) => ({ main: [[{ node: name, type: 'main', index: 0 }]] });
 const wf = {
-	name: '社群自動發文（第二階段）',
+	name: '社群自動發文',
 	nodes: [
 		node('a1', '每小時檢查', 'scheduleTrigger', 1.2, [0, 0], {
 			rule: { interval: [{ field: 'hours', hoursInterval: 1, triggerAtMinute: 30 }] },
