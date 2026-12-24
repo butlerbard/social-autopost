@@ -40,6 +40,10 @@ function readDiscordState() {
 		readError: text(state.readError),
 		sendError: text(state.sendError),
 		warning: text(state.warning), // 不影響審核的設定問題，例如論壇缺少標籤
+		// 各論壇貼文上次讀完的時間；次數不夠時，久沒讀的先讀，每一篇都輪得到
+		lastRead: state.lastRead && typeof state.lastRead === 'object' && !Array.isArray(state.lastRead)
+			? Object.fromEntries(Object.entries(state.lastRead).filter(([id, time]) => isDiscordId(id) && Number.isFinite(time)))
+			: {},
 	};
 }
 
@@ -266,7 +270,7 @@ function makeDiscordClient(config, state, budget) {
 				throw local(`Discord 要求等到 ${formatTime(state.blockedUntil)} 後再試`);
 			}
 			if (count >= MAX_DISCORD_CALLS || Date.now() > deadline) {
-				throw local('這次呼叫 Discord 的時間或次數已用完，下次再繼續');
+				throw Object.assign(local('這次呼叫 Discord 的時間或次數已用完，下次再繼續'), { exhausted: true });
 			}
 			count += 1;
 			try {
@@ -819,13 +823,22 @@ async function readThreads(call, posts, context, notes) {
 		groups.set(threadId, [...(groups.get(threadId) || []), post]);
 	}
 	const unread = new Set();
-	for (const [threadId, group] of groups) {
+	const list = [...groups];
+	for (const [index, [threadId, group]] of list.entries()) {
 		try {
-			if (!(await readThread(call, threadId, group, context))) {
+			if (await readThread(call, threadId, group, context)) {
+				context.state.lastRead[threadId] = context.now;
+			} else {
 				unread.add(threadId);
 				notes.push(`「${group[0].name}」的論壇貼文新訊息太多，這次沒讀完，下次接著讀，讀完前不發布這篇`);
 			}
 		} catch (error) {
+			// 次數用完：還沒讀的這幾篇這次不發布，下次先讀；其他篇照常（先讀的是快要發布的）
+			if (error.exhausted) {
+				list.slice(index).forEach(([id]) => unread.add(id));
+				notes.push(`呼叫 Discord 的次數不夠，還有 ${list.length - index} 篇論壇貼文這次沒讀，下次接著讀，讀完前不發布這幾篇`);
+				break;
+			}
 			if (isFatal(error)) {
 				throw error;
 			}
@@ -1262,6 +1275,17 @@ async function sendAll(call, config, posts, donePosts, now, state, fix, forum) {
 	state.warning = describeMissingTags(forum);
 }
 
+// 讀取順序：已放棄的排最後，其他依預定日期（沒有日期的在後）；同一類中上次讀完的時間早的先讀
+function sortForReading(posts, state) {
+	const keyOf = (post) => {
+		const { schedule } = post.status;
+		const date = schedule && schedule.date ? schedule.date : '9999-99-99';
+		return `${isAbandoned(post) ? 1 : 0}${date}`;
+	};
+	const lastOf = (post) => state.lastRead[threadOf(post)] || 0;
+	return [...posts].sort((a, b) => (keyOf(a) === keyOf(b) ? lastOf(a) - lastOf(b) : keyOf(a) < keyOf(b) ? -1 : 1));
+}
+
 // mode：read 只讀取並處理圖示和訊息（發布前用）；full 另外貼出送審訊息、通知和回覆，並更新標籤和標題
 // ok：讀取時沒有整個 Discord 都不能用的錯誤；unread：新訊息沒讀完的論壇貼文（可能漏掉換文案），這幾篇不發布
 // 圖示另外在發布前逐篇確認
@@ -1298,12 +1322,21 @@ async function syncDiscord(config, now, mode) {
 		}
 		const context = { config, now, state, answers: 0 };
 		await readNoticeMessages(call, config, context);
-		unread = await readThreads(call, posts, context, notes);
+		// 篇數多時次數可能不夠：快要發布的先讀，已放棄的最後；同一類中久沒讀的先讀
+		const order = sortForReading(posts, state);
+		unread = await readThreads(call, order, context, notes);
+		const known = new Set(posts.map(threadOf).filter(Boolean));
+		state.lastRead = Object.fromEntries(Object.entries(state.lastRead).filter(([id]) => known.has(id)));
 		const fix = [];
-		for (const post of posts.filter((item) => isReviewing(item, now))) {
+		for (const post of order.filter((item) => isReviewing(item, now))) {
 			try {
 				await readReactions(call, config, post, now, state, fix);
 			} catch (error) {
+				// 次數用完：剩下的維持原本的決定，發布前還會逐篇再確認
+				if (error.exhausted) {
+					notes.push('呼叫 Discord 的次數不夠，有幾篇的圖示這次沒讀，下次接著讀');
+					break;
+				}
 				// 單一篇讀不到不擋其他篇；這篇維持原本的決定，發布前還會再確認
 				if (isFatal(error)) {
 					throw error;

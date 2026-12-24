@@ -1458,6 +1458,23 @@ const tests = {
 		assert.equal(st('B').discord.decision, 'reject');
 		assert.equal(said(/已放棄這篇/), 1, '在新訊息按 ❌ 不重複回覆');
 	},
+	async '放棄的貼文累積很多、Discord 呼叫次數不夠時：快要發布的先讀，照常發布；其他篇輪流讀'() {
+		const names = Array.from({ length: 55 }, (_, i) => `[指定 ${new Date(Date.UTC(2027, 2, 1 + i)).toISOString().slice(0, 10)}] Z${i}`);
+		put('A');
+		names.forEach((name) => put(name));
+		await dexec('2026-12-21T08:30:00');
+		await dexec('2026-12-21T09:00:00');
+		for (let i = 0; i < 12; i++) await dsync(`2026-12-21T09:${String(2 + i).padStart(2, '0')}:00`);
+		assert(names.every((name) => review(name)), '全部都貼出送審訊息');
+		names.forEach((name) => react(review(name), '❌'));
+		for (let i = 0; i < 4; i++) await dsync(`2026-12-21T10:${String(2 + i * 5).padStart(2, '0')}:00`);
+		assert(names.every((name) => st(name).discord.decision === 'reject'), '輪流讀，每一篇都讀得到');
+		react(review('A'), '✅');
+		await dsync('2026-12-21T11:02:00');
+		assert.equal(st('A').discord.decision, 'approve');
+		await dexec(MON);
+		assert(isDone('A'));
+	},
 	async '有排隊中的 AI 重寫要求時按 ❌：取消要求，之後不呼叫 Gemini'() {
 		put('A');
 		await submitted('2026-12-21T09:30:00', GENV);
