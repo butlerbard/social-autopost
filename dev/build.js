@@ -22,7 +22,7 @@ const mainCode = (step) => {
 	if (source.split(marker).length !== 2 || source.split(start).length !== 2) {
 		throw new Error('main.js 找不到 STEP 設定或「開始執行」');
 	}
-	return `${source.replace(marker, `const STEP = '${step}';`).replace(start, () => `${code('discord.js')}\n\n${code('ai.js')}\n\n${code('evergreen.js')}\n\n${code('cards.js')}\n\n${code('fill.js')}\n\n${start}`)}\n\n${code('jpeg.js')}`;
+	return `${source.replace(marker, `const STEP = '${step}';`).replace(start, () => `${code('discord.js')}\n\n${code('project.js')}\n\n${code('ai.js')}\n\n${code('evergreen.js')}\n\n${code('cards.js')}\n\n${code('fill.js')}\n\n${start}`)}\n\n${code('jpeg.js')}`;
 };
 // 在 n8n 畫面上，方塊下方顯示的說明（點開方塊的 Settings → Notes 也看得到）
 const note = (text) => ({ notes: text, notesInFlow: true });
@@ -45,7 +45,7 @@ const cardOperations = [
 	{ ...cardText('={{ $json.page }}', 30, 95, 124), horizontalAlignment: 'east' },
 	cardText('={{ $json.title }}', '={{ $json.titleSize }}', 130, '={{ $json.titleY }}', 'Bold'),
 	...Array.from({ length: 11 }, (_, i) => cardText(`={{ $json.rows[${i}].text }}`, '={{ $json.bodySize }}', 130, `={{ $json.rows[${i}].y }}`)),
-	cardText('北溝復麗｜朝陽科技大學 USR', 28, 130, 988),
+	cardText('={{ $json.signature }}', 28, 130, 988),
 ];
 const wf = {
 	name: '社群自動發文',

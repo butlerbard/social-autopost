@@ -190,6 +190,7 @@ function editCards(post, content) {
 	Object.assign(cards, { items, version: cards.version + 1, fails: 0, error: '' });
 	post.unchanged = false;
 	holdPost(post);
+	if (config.ai.on && !project) return '圖卡文字已保存，這篇先暫停發布。計畫設定.txt 修好後會重畫，請在新版按 ✅。';
 	return '圖卡文字已更新，之前的通過已失效。下次檢查（每小時 30 分）會重畫，再過約 5 分鐘貼出新版，請在新版按 ✅。';
 }
 
@@ -205,7 +206,7 @@ function hasCardFonts() {
 }
 
 function prepareCards(posts, now) {
-	if (config.dryRun) return null;
+	if (config.dryRun || !project) return null;
 	const dir = path.join(CONVERT_DIR, `${now}-cards${Math.random().toString(36).slice(2)}`);
 	const jobs = [];
 	const images = [];
@@ -237,7 +238,7 @@ function prepareCards(posts, now) {
 			let batch;
 			try {
 				batch = cards.items.map((item, i) => ({
-					...layoutCard(item, i, post.series), color: cards.color, page: `${i + 1} / ${cards.items.length}`,
+					...layoutCard(item, i, post.series), signature: project.signature, color: cards.color, page: `${i + 1} / ${cards.items.length}`,
 					output: path.join(dir, `${start + i}.jpg`),
 				}));
 				fs.mkdirSync(dir, { recursive: true });

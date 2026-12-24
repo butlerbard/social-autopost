@@ -4,17 +4,15 @@
 // 初稿在「檢查並發布」寫；🔄 和修改意見先記在 status.json，由「讀取 Discord 回應」呼叫 AI，再照「全文：」的方式建立新版本
 
 const AI_RULES = [
-	'你是朝陽科技大學 USR 計畫「北溝復麗—文化、生態共融村」的社群小編，幫忙寫 FB 和 IG 共用的貼文。場域是台中市霧峰區北溝地區（桐林、吉峰、甲寅）。',
+	'你是這個計畫的社群小編，幫忙寫 FB 和 IG 共用的貼文。',
 	'規則：',
 	'- 使用繁體中文（台灣用語），語氣親切、口語，不誇大，可以用少量表情符號。',
 	'- 只能使用提供的資料，不可編造。沒提供的心得、氣氛、人數、合作單位、引言，整句不要寫。',
 	'- 不寫任何人的姓名、電話等個資。',
-	'- 依類型寫：宣傳（吸引人參加）、成果（分享活動成果）、故事（介紹霧峰北溝的人事物）、知識（用生活化的話解釋計畫相關的知識）。',
+	'- 依類型寫：宣傳（吸引人參加）、成果（分享活動成果）、故事（介紹計畫相關的人事物）、知識（用生活化的話解釋計畫相關的知識）。',
 	'- 只回覆指定格式的 JSON，不要加其他文字。',
 ].join('\n');
 
-const FIXED_TAGS = ['#北溝復麗', '#朝陽科技大學', '#USR'];
-const OPTIONAL_TAGS = ['#霧峰', '#北溝', '#桐林', '#吉峰', '#甲寅', '#社區關懷', '#共學廚房', '#青銀共學', '#生態保育', '#食農教育', '#在地小農', '#在地文史', '#地方創生', '#數位學習', '#永續發展'];
 const MAX_TAGS = 8;
 
 let aiCalls = 0; // 這次執行已呼叫 Gemini 的次數
@@ -124,7 +122,7 @@ function describeAiWaiting(post) {
 
 // ---------- 呼叫 Gemini ----------
 // rules：給 Gemini 的規則，預設是寫文案的規則（圖卡題材用另一套）
-function geminiRequest(prompt, rules = AI_RULES, temperature = 0.7) {
+function geminiRequest(prompt, rules = [project.intro, project.writing, AI_RULES].filter(Boolean).join('\n'), temperature = 0.7) {
 	const body = Buffer.from(JSON.stringify({
 		systemInstruction: { parts: [{ text: rules }] },
 		contents: [{ role: 'user', parts: [{ text: prompt }] }],
@@ -206,9 +204,18 @@ function describeNoteDate(when) {
 }
 
 function pickTags(list) {
-	const chosen = (Array.isArray(list) ? list : []).map(clean).map((tag) => (tag.startsWith('#') ? tag : `#${tag}`));
-	return [...new Set([...FIXED_TAGS, ...chosen.filter((tag) => OPTIONAL_TAGS.includes(tag))])].slice(0, MAX_TAGS);
+	const chosen = (Array.isArray(list) ? list : []).map(clean).map((tag) => '#' + tag.replace(/^[#＃]/, ''));
+	return [...new Set([...project.fixed, ...chosen.filter((tag) => project.optional.includes(tag))])].slice(0, MAX_TAGS);
 }
+
+// 刪掉文字裡的標籤，網址裡的 # 不算；isAllowed 回傳 true 的留下
+function withoutTags(text, isAllowed = () => false) {
+	return clean(text).replace(/https?:\/\/\S+|www\.\S+|[#＃][\p{L}\p{N}_]+/giu, (part) => (
+		!/^[#＃]/.test(part) || isAllowed(part.slice(1)) ? part : ''
+	)).replace(/[ \t]+$/gm, '').trim();
+}
+
+const tagsIn = (text) => (text.replace(/https?:\/\/\S+|www\.\S+/gi, '').match(/[#＃][\p{L}\p{N}_]+/gu) || []).map((tag) => tag.slice(1));
 
 // AI 寫的部分不能有日期、時間、網址，這些由程式填入
 function findAiTextProblem(value) {
@@ -222,9 +229,9 @@ function findAiTextProblem(value) {
 }
 
 function buildCaption(fields, result) {
-	const opening = clean(result.opening);
-	const body = clean(result.body);
-	const closing = clean(result.closing);
+	const opening = withoutTags(result.opening);
+	const body = withoutTags(result.body);
+	const closing = withoutTags(result.closing);
 	const when = fields.when ? readNoteTime(fields.when, false) : null;
 	let info = [];
 	if (fields.type === '宣傳') {
@@ -280,8 +287,8 @@ function firstDraftPrompt(post, now, feedback, content) {
 		] : []),
 		'- opening：開頭一句話，吸引人往下看',
 		'- body：內容 2～4 句，把重點講清楚，不可空白（opening 有提問時，在這裡回答）；closing：結尾一句，例如邀請或互動問題',
-		'- hashtags：從這些挑 1～5 個和內容有關的：' + OPTIONAL_TAGS.join(' '),
-		'opening、body、closing 不要寫日期、時間、網址，程式會另外填入。',
+		...(project.optional.length ? ['- hashtags：從這些挑 1～5 個和內容有關的：' + project.optional.join(' ')] : []),
+		'opening、body、closing 不要寫標籤、日期、時間、網址，程式會另外填入。',
 		...(feedback ? ['', `上一次的結果不符合規則：${feedback}，請修正。`] : []),
 	].join('\n');
 }
@@ -350,7 +357,7 @@ async function writeFirstDraft(post, now) {
 		}
 		const aiText = [result.opening, result.body, result.closing].map(clean).join('\n');
 		const caption = buildCaption(fields, result);
-		const empty = ['opening', 'body'].find((key) => !clean(result[key]));
+		const empty = ['opening', 'body'].find((key) => !withoutTags(result[key]));
 		feedback = empty ? `沒有寫 ${empty}` : findAiTextProblem(aiText) || findCaptionProblem(caption);
 		if (!feedback) {
 			const name = nextDraftName(post.dir);
@@ -437,6 +444,7 @@ function markRewrite(post, kind, opinion) {
 		return `已經請 AI 重寫 ${MAX_REWRITES} 次，達到上限，這次沒有重寫。${keep}`;
 	}
 	post.status.ai = { ...ai, rewrites: used, request: { kind, opinion: opinion || '', version: review.version } };
+	if (!project) return '已記下重寫要求，這篇先暫停發布。計畫設定.txt 修好後，AI 會自動重寫。';
 	const what = kind === 'redo' ? '收到 🔄，AI 會換一種寫法' : '收到你的意見，AI 會依意見重寫';
 	return `${what}（第 ${used + 1} 次，最多 ${MAX_REWRITES} 次）。新的送審訊息稍後貼在這則論壇貼文裡，這段期間這篇不會發布。`;
 }
@@ -463,7 +471,8 @@ function rewritePrompt(post, request, feedback) {
 		'---',
 		...(post.hasNote ? ['', '參考資料（note.txt）：', '---', noteForAi(post), '---'] : []),
 		'',
-		'規則：日期、時間、網址、地點和報名方式要原樣保留，不要新增其他日期、時間或網址；hashtag 放在最後；全文 2,200 字元以內。',
+		'規則：日期、時間、網址、地點和報名方式要原樣保留，不要新增其他日期、時間或網址；全文 2,200 字元以內。',
+		'原本的標籤保留在最後，使用者要求才增減。' + (project.optional.length ? `新增的標籤只能從這些挑：${project.optional.join(' ')}` : '不要自己新增標籤。'),
 		'回覆 JSON：{"caption": "改寫後的完整貼文"}',
 		...(feedback ? ['', `上一次的結果不符合規則：${feedback}，請修正。`] : []),
 	].join('\n');
@@ -472,8 +481,11 @@ function rewritePrompt(post, request, feedback) {
 async function rewriteCaption(post, request, now) {
 	let feedback = '';
 	for (let attempt = 0; attempt < 2; attempt++) {
-		const caption = clean((await geminiRequest(rewritePrompt(post, request, feedback))).caption);
-		if (!caption) {
+		const result = await geminiRequest(rewritePrompt(post, request, feedback));
+		// 原文已有的、使用者意見提到的、設定檔列出的標籤都可以用，只刪掉 AI 自己編的
+		const caption = withoutTags(result.caption, (tag) => [...project.fixed, ...project.optional].includes(`#${tag}`)
+			|| tagsIn(post.caption).includes(tag) || (request.opinion || '').includes(tag));
+		if (!withoutTags(caption)) {
 			feedback = '沒有內容';
 		} else if (captionTokens(caption) !== captionTokens(post.caption)) {
 			feedback = '日期、時間或網址和原本的不同';
@@ -492,6 +504,7 @@ async function rewriteCaption(post, request, now) {
 
 // 「讀取 Discord 回應」：處理記下的 🔄 和修改意見。成功就建立新版本，新的送審訊息由後面的送出步驟貼出
 async function runAiRequests(posts, now, state) {
+	if (!project) return;
 	const reply = (post, value) => state.outbox.push({ text: value, thread: post.status.discord.threadId, name: post.name, replyTo: '', mention: false });
 	for (const post of posts) {
 		const ai = isValidAi(post.status.ai) ? post.status.ai : null;

@@ -375,7 +375,7 @@ function carryThread(discord, keepThread = true) {
 	return result;
 }
 
-// 論壇貼文的標題：預定日期加資料夾名稱，例如「12/31 北溝導覽」；指定日期的標記不重複寫
+// 論壇貼文的標題：預定日期加資料夾名稱，例如「12/31 社區導覽」；指定日期的標記不重複寫
 function titleOf(post) {
 	const { schedule } = post.status;
 	const name = post.tag && post.tag.kind === 'fixed' ? post.name.replace(TAG_FULL, ' ').replace(/\s+/g, ' ').trim() || post.name : post.name;

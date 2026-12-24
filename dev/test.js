@@ -438,6 +438,41 @@ async function submitted(time = '2026-12-21T09:30:00', env = {}) {
 // ---------- 模擬的 Gemini ----------
 // gm.rule(prompt, call) 可回傳 'drop'（斷線）、[狀態碼, 內容]，或要放進回應的 JSON 物件；沒有回傳時用預設的回應
 let gm;
+const FIXED_TAGS = ['#北溝復麗', '#朝陽科技大學', '#USR'];
+const OPTIONAL_TAGS = ['#霧峰', '#北溝', '#桐林', '#吉峰', '#甲寅', '#社區關懷', '#共學廚房', '#青銀共學', '#生態保育', '#食農教育', '#在地小農', '#在地文史', '#地方創生', '#數位學習', '#永續發展'];
+const PROJECT = [
+	'計畫介紹：朝陽科技大學 USR 計畫「北溝復麗—文化、生態共融村」（台中市霧峰區北溝地區：桐林、吉峰、甲寅）',
+	'圖卡署名：北溝復麗｜朝陽科技大學 USR',
+	'固定標籤：' + FIXED_TAGS.join(' '),
+	'可選標籤：' + OPTIONAL_TAGS.join(' '),
+	'寫作要求：',
+].join('\n');
+const projectFile = () => base + '/計畫設定.txt';
+const writeProject = (text) => fs.writeFileSync(projectFile(), text);
+const OLD_SETTINGS = [
+	'限定網站：gov.tw、edu.tw',
+	'',
+	'主題：生態與自然',
+	'顏色：#2f5d50',
+	'關鍵字：霧峰 北溝 生態',
+	'關鍵字：桐林 九九峰 動物 植物',
+	'',
+	'主題：歷史與文化',
+	'顏色：#7a4b2a',
+	'關鍵字：霧峰 北溝 故宮 文物',
+	'關鍵字：桐林 吉峰 甲寅 地名由來',
+	'',
+	'主題：農業與產業',
+	'顏色：#3b5b7a',
+	'關鍵字：霧峰 桐林 農業 特產',
+	'',
+	'主題：銀髮生活',
+	'顏色：#8a5a83',
+	'關鍵字：霧峰 社區照顧關懷據點 長輩',
+	'關鍵字：台中 銀髮 健康促進 活動',
+	'關鍵字：長者 防跌 健康 衛教',
+	'',
+].join('\r\n');
 const GENV = { GEMINI_API_KEY: 'GK', GEMINI_MODEL: 'gemini-test' };
 const DRAFT_OK = { opening: '一起來北溝走走吧！', body: '帶大家認識北溝溪的螢火蟲。', closing: '歡迎一起參加！', hashtags: ['#霧峰', '生態保育', '#不在清單'] };
 const oldCaption = (prompt) => (/目前的貼文：\n---\n([\s\S]*?)\n---/.exec(prompt) || [])[1] || '';
@@ -511,6 +546,184 @@ async function fillReview() {
 const nextMonday = '2026-12-28T08:30:00';
 const noFill = { ...GENV, EVERGREEN_LEAD_DAYS: '0' };
 const tests = {
+	async '計畫設定：沒開 Gemini 不需要檔案，試跑建立空白範本，不覆蓋已有檔案'() {
+		fs.unlinkSync(projectFile());
+		await submitted();
+		assert(!fs.existsSync(projectFile()));
+		assert.equal(said(/計畫設定/), 0);
+		await exec(MON, { ...GENV, DRY_RUN: 'true' });
+		const text = fs.readFileSync(projectFile(), 'utf8');
+		assert.match(text, /^# /);
+		assert.doesNotMatch(text, /北溝|霧峰|朝陽/);
+		assert.deepEqual(text.split('\r\n').filter((line) => line && !line.startsWith('#')), ['計畫介紹：', '圖卡署名：', '固定標籤：', '可選標籤：', '寫作要求：']);
+		await dsync(MON, GENV);
+		assert.equal(said(/計畫設定還沒填好.*\*\*\n-\n.*第 \d+ 行「計畫介紹」.*圖卡署名/), 1);
+		assert.equal(fs.readFileSync(projectFile(), 'utf8'), text);
+	},
+	async '計畫設定：換單位後初稿、標籤、找題材、每張圖卡都用新的設定，只讀一次'() {
+		writeProject('\uFEFF#說明\n＃說明\n計畫介紹:海洋中心\n計畫介紹：東岸\n圖卡署名：海洋中心｜東岸\n固定標籤：＃海洋、海洋,海岸_2 #河口，海豚\n可選標籤：＃藻類 魚 蝦 蟹 貝 魚\n寫作要求:叫大家船長\n寫作要求：說早安');
+		writeSettings('限定網站：gov.tw\n主題：海洋\n關鍵字：潮間帶');
+		putCards();
+		edit('A', 'note.txt', cardNote(['潮間帶。', '生物。']).replace('北溝故事', '潮間帶'));
+		setStatus('A', (s) => s.evergreen.topic = '潮間帶');
+		gm.rule = (p) => p.startsWith('請依下面') && { opening: '早安', body: '看海', closing: '再見', hashtags: ['＃藻類', '魚', '蝦', '蟹', '貝', '北溝'] };
+		let reads = 0;
+		const [out] = await exec(cardTime, TENV, '檢查並發布', { interrupt(k, file) {
+			if (k === 'readFileSync' && String(file).endsWith('計畫設定.txt')) reads++;
+		} });
+		assert.equal(reads, 1);
+		assert.equal(gm.calls.length, 2);
+		for (const call of gm.calls) {
+			assert.match(call.system, /海洋中心\n東岸/);
+			assert.doesNotMatch(call.body, /北溝|朝陽|霧峰|桐林|吉峰|甲寅|USR/);
+		}
+		assert.match(gm.calls[0].system, /衝突.*以規則為準.*叫大家船長\n說早安.*不可編造.*個資.*只回覆指定格式的 JSON/s);
+		assert.match(gm.calls[0].prompt, /#藻類 #魚 #蝦 #蟹 #貝/);
+		assert.doesNotMatch(research()[0].body, /船長|早安/);
+		assert.match(research()[0].system, /計畫介紹.*優先/);
+		assert.match(draftOf('A'), /#海洋 #海岸_2 #河口 #海豚 #藻類 #魚 #蝦 #蟹$/);
+		assert(out.json.cards.images.length >= 3 && out.json.cards.images.every((image) => image.signature === '海洋中心｜東岸'));
+		assert(JSON.stringify(WF).includes('={{ $json.signature }}'));
+	},
+	async '計畫設定：空白標籤、只有固定、只有可選，沒有選項時不請 AI 選'() {
+		gm.rule = () => ({ ...DRAFT_OK, closing: '歡迎！＃額外標籤' });
+		for (const [name, tags, expected] of [['A', '固定標籤：\n可選標籤：', ''], ['B', '固定標籤：測試', '#測試'], ['C', '可選標籤：生態保育', '#生態保育']]) {
+			writeProject('計畫介紹：社區\n圖卡署名：社區\n' + tags);
+			put(name, { text: null, files: { 'note.txt': NOTE_FULL } });
+			await exec(cardTime, GENV);
+			assert.equal(gm.calls.at(-1).prompt.includes('hashtags'), name === 'C');
+			assert.equal((draftOf(name).match(/#\S+/g) || []).join(' '), expected);
+			assert(st(name).review);
+		}
+	},
+	async '計畫設定：改設定不動已送審稿，重寫保留原本標籤、只加清單內的，保留網址'() {
+		put('A', { text: null, files: { 'note.txt': NOTE_FULL.replace('gle/x', 'gle/x#段落') } });
+		await submitted(undefined, GENV);
+		const original = draftOf('A');
+		writeProject('計畫介紹：中心\n圖卡署名：中心\n固定標籤：中心\n可選標籤：導覽');
+		await dexec('2026-12-21T10:30:00', GENV);
+		assert.equal(gm.calls.length, 1);
+		assert.equal(caption(review('A')), original);
+		gm.rule = (prompt) => ({ caption: oldCaption(prompt) + ' ＃導覽 #其他' });
+		react(review('A'), '🔄');
+		await dsync('2026-12-21T10:32:00', GENV);
+		assert.equal(draftOf('A', 2), original + ' ＃導覽');
+		writeProject('計畫介紹：中心\n圖卡署名：中心');
+		say('改短', review('A'));
+		await dsync('2026-12-21T10:37:00', GENV);
+		assert(draftOf('A', 3).startsWith(original + ' ＃導覽'));
+		assert(!draftOf('A', 3).includes('#其他'));
+		assert.match(draftOf('A', 3), /forms.gle\/x#段落/);
+	},
+	async '計畫設定：重寫保留使用者自己寫的標籤和意見要求的標籤，刪掉 AI 自己編的，不硬加固定標籤'() {
+		put('A');
+		await submitted(undefined, GENV);
+		say('全文：來看螢火蟲\n\n#螢火蟲季', review('A'));
+		await dsync('2026-12-21T09:37:00', GENV);
+		await dsync('2026-12-21T09:42:00', GENV);
+		gm.rule = () => ({ caption: '快來看螢火蟲\n\n#螢火蟲季 #夜遊 #亂編' });
+		say('短一點，加上夜遊的標籤', review('A'));
+		await dsync('2026-12-21T09:47:00', GENV);
+		assert.equal(draftOf('A', 2), '快來看螢火蟲\n\n#螢火蟲季 #夜遊');
+	},
+	async '計畫設定：格式、字數、署名寬度、標籤上限與編碼錯誤都指出行號'() {
+		const tags = (n) => Array.from({ length: n }, (_, i) => '字_' + i).join(' ');
+		for (const [line, reason] of [
+			['計畫說明：甲', /看不懂/], ['計畫介紹 甲', /看不懂/], ['圖卡署名：乙', /重複/],
+			['計畫介紹：' + '甲'.repeat(500), /500/], ['寫作要求：' + '甲'.repeat(1000), /1000/],
+			['固定標籤：甲-乙', /底線/], ['可選標籤：＃', /底線/], ['固定標籤：' + tags(9), /8 個/],
+			['可選標籤：' + tags(61), /60 個/], [Buffer.from([255]), /UTF-8/],
+		]) {
+			writeProject(Buffer.concat([Buffer.from('計畫介紹：甲\n圖卡署名：乙\n寫作要求：丙\n'), Buffer.from(line)]));
+			const [o] = await exec(cardTime, GENV);
+			assert.match(o.json.結果[0], /第 4 行/);
+			assert.match(o.json.結果[0], reason);
+		}
+		const valid = ['計畫介紹：' + '甲'.repeat(500), '寫作要求：' + '乙'.repeat(1000), '固定標籤：' + tags(8), '可選標籤：' + tags(60), '圖卡署名：' + '字'.repeat(30)].join('\n');
+		put('A', { text: null, files: { 'note.txt': NOTE_FULL } });
+		writeProject(valid + '字');
+		await submitted(undefined, GENV);
+		await dsync(MON, GENV);
+		assert.equal(said(/第 5 行.*署名太長/), 1);
+		assert.equal(gm.calls.length, 0);
+		writeProject(valid);
+		await dexec(MON, GENV);
+		assert.equal(gm.calls.length, 1);
+		writeProject(valid + '字');
+		await dsync(MON, GENV);
+		assert.equal(said(/第 5 行.*署名太長/), 2);
+	},
+	async '計畫設定：暫停初稿、補位和找題材，已有文案照常送審和使用全文'() {
+		writeProject('');
+		writeSettings(OLD_SETTINGS);
+		stock('庫存');
+		put('A');
+		put('B', { text: null, files: { 'note.txt': NOTE_FULL } });
+		await submitted(undefined, TENV);
+		assert.deepEqual(topicsIn(), ['庫存']);
+		assert.equal(tv.calls.length + gm.calls.length, 0);
+		say('全文：手寫的新文案', review('A'));
+		await dsync(MON, TENV);
+		assert.equal(caption(review('A')), '手寫的新文案');
+	},
+	...Object.fromEntries(['🔄', '改短一點'].map((kind) => ['計畫設定：暫存要求並維持暫停，修好後重寫 ' + kind, async () => {
+		put('A');
+		await submitted();
+		writeProject('計畫介紹：甲\n圖卡署名：');
+		if (kind === '🔄') react(review('A'), kind);
+		else say(kind, review('A'));
+		await dsync('2026-12-21T09:37:00', GENV);
+		await dexec(MON, GENV);
+		assert(st('A').discord.hold && st('A').ai.request);
+		assert.equal(st('A').ai.rewrites, 0);
+		assert(!st('A').ai.fails);
+		assert.equal(gm.calls.length + cnt(FEED), 0);
+		writeProject('計畫介紹：海洋中心\n圖卡署名：中心\n寫作要求：說早安');
+		let reads = 0;
+		await dsync(MON, GENV, { interrupt(k, file) {
+			if (k === 'readFileSync' && String(file).endsWith('計畫設定.txt')) reads++;
+		} });
+		assert.equal(reads, 1);
+		assert.equal(st('A').ai.rewrites, 1);
+		assert(!st('A').ai.request);
+		assert.match(gm.calls[0].system, /海洋中心.*說早安.*不可編造/s);
+		assert.doesNotMatch(gm.calls[0].body, /北溝|霧峰|朝陽/);
+		if (kind !== '🔄') assert(gm.calls[0].prompt.includes(kind));
+	}])),
+	async '計畫設定：圖卡修改先保存，修好才畫，已送審和已通過不重畫'() {
+		const m = await cardReview();
+		writeProject('');
+		say('圖卡2標題：新重點', m);
+		await dexec('2026-12-21T10:30:00', GENV);
+		const cards = st('A').cards;
+		assert.equal(cards.items[1].title, '新重點');
+		assert.equal(cards.fails, 0);
+		assert.equal(cards.drawn, 1);
+		await dsync('2026-12-21T10:32:00', GENV);
+		assert.equal(said(/圖卡文字已保存.*修好後會重畫/s), 1);
+		writeProject(PROJECT);
+		await submitted('2026-12-21T11:30:00', GENV);
+		assert.equal(st('A').cards.drawn, cards.version);
+		react(review('A'), '✅');
+		await dsync('2026-12-21T11:37:00', GENV);
+		writeProject('計畫介紹：甲\n圖卡署名：乙');
+		await dexec(MON, GENV);
+		assert(isDone('A'));
+		assert.equal(st('A', true).review.version, 2);
+		assert.equal(gm.calls.length, 1);
+	},
+	...Object.fromEntries(['資料夾', '權限錯誤', '無法建立'].map((problem) => ['計畫設定：已通過照常發布 ' + problem, async () => {
+		put('A');
+		await ready(['A']);
+		if (problem !== '權限錯誤') fs.unlinkSync(projectFile());
+		if (problem === '資料夾') fs.mkdirSync(projectFile());
+		const [o] = await exec(MON, GENV, '', { interrupt(k, file) {
+			if (problem !== '資料夾' && ['readFileSync', 'writeFileSync'].includes(k) && String(file).endsWith('計畫設定.txt')) throw new Error('EACCES');
+		} });
+		assert.match(o.json.結果.join(''), /無法讀取或建立/);
+		assert.equal(cnt(FEED), 1);
+		if (problem === '資料夾') assert.deepEqual(fs.readdirSync(projectFile()), []);
+	}])),
 	async '補位：試跑、Discord 未設或錯誤、Gemini 不完整、停用、提前天數範圍'() {
 		stock();
 		for (const env of [GENV, DENV, { ...DENV, ...GENV, DRY_RUN: 'true' }, { ...DENV, ...GENV, DISCORD_USER_ID: 'x' },
@@ -778,6 +991,7 @@ const tests = {
 		assert.deepEqual(fs.readdirSync(EG() + '/A (2)').sort(), ['note.txt', '原稿.txt', '圖卡-手繪.jpg', '1.jpg'].sort());
 	},
 	async '補位：紀錄損壞不移動，使用中的題材也排除重複，庫存只算未移出的'() {
+		writeSettings(OLD_SETTINGS);
 		stock();
 		fs.writeFileSync(base + '/.evergreen.json', '{');
 		await dexec(cardTime, GENV);
@@ -4051,7 +4265,12 @@ const tests = {
 	async '圖卡題材：沒有題材時放入設定檔、照設定搜尋並存成題材，出處只用搜尋結果，在 Discord 通知'() {
 		await dexec(MON, TENV);
 		const settings = fs.readFileSync(`${EG()}/題材設定.txt`, 'utf8');
-		assert(settings.includes('\r\n限定網站：gov.tw、edu.tw\r\n') && settings.includes('主題：銀髮生活'));
+		assert(settings.includes('\r\n限定網站：gov.tw、edu.tw\r\n') && !/^主題：/m.test(settings));
+		assert.equal(tv.calls.length, 0);
+		await dsync(MON, TENV);
+		assert.equal(said(/題材設定.*還沒填/), 1);
+		writeSettings(OLD_SETTINGS);
+		await dexec(MON, TENV);
 		// 主題輪流，每個主題用 2 行關鍵字，最多 6 次：生態 2、歷史 2、農業 1，銀髮要 2 次會超過，留到下次
 		assert.deepEqual(tv.calls.map((c) => c.query), ['霧峰 北溝 生態', '桐林 九九峰 動物 植物', '霧峰 北溝 故宮 文物', '桐林 吉峰 甲寅 地名由來', '霧峰 桐林 農業 特產']);
 		assert(tv.calls.every((c) => c.auth === 'Bearer tvly-test' && c.include_domains.join() === 'gov.tw,edu.tw'));
@@ -4092,6 +4311,7 @@ const tests = {
 		assert.equal(st('A').cards.items[3].body, '資料來源：example.gov.tw');
 	},
 	async '圖卡題材：一天內不重找；隔天從下一個主題接著找，用過的網址不再交給 Gemini'() {
+		writeSettings(OLD_SETTINGS);
 		await dexec(MON, TENV);
 		await dexec('2026-12-21T18:30:00', TENV);
 		assert.equal(tv.calls.length, 5);
@@ -4107,6 +4327,7 @@ const tests = {
 		assert.equal(topicsIn().length, 4);
 	},
 	async '圖卡題材：已有 EVERGREEN_LOW 個題材就不找'() {
+		writeSettings(OLD_SETTINGS);
 		for (let i = 1; i <= 2; i++) {
 			fs.mkdirSync(`${EG()}/題材${i}`, { recursive: true });
 			fs.writeFileSync(`${EG()}/題材${i}/note.txt`, `主題：題材${i}`);
@@ -4134,12 +4355,12 @@ const tests = {
 			['限定網站：gov.tw\n限定網站：edu.tw\n主題：A\n關鍵字：x\n', /第 2 行又寫了一次/],
 			['限定網站：政府網站\n主題：A\n關鍵字：x\n', /「政府網站」不是網站名稱/],
 			['限定網站：gov.tw\n主題：A\n關鍵字：x\n主題：A\n關鍵字：y\n', /第 4 行的主題「A」重複了/],
-			['限定網站：gov.tw\n# 只有說明\n', /沒有任何「主題：」/],
+			['限定網站：gov.tw\n# 只有說明\n', /還沒填.*主題/, /題材設定\.txt 還沒填/],
 		];
-		for (const [i, [text, re]] of cases.entries()) {
+		for (const [i, [text, re, result = /題材設定\.txt 有錯/]] of cases.entries()) {
 			writeSettings(text);
 			const o = await dexec(`2026-12-21T0${i}:30:00`, TENV);
-			assert(o[0].json.結果.some((t) => /題材設定\.txt 有錯/.test(t)), text);
+			assert(o[0].json.結果.some((t) => result.test(t)), text);
 			await dsync(`2026-12-21T0${i}:32:00`, TENV);
 			assert.equal(said(re), 1, String(re));
 		}
@@ -4184,6 +4405,7 @@ const tests = {
 		assert(topicsIn().includes('乙'.repeat(59)));
 	},
 	async '圖卡題材：Tavily 金鑰錯誤時通知、隔天再試，發布照常'() {
+		writeSettings(OLD_SETTINGS);
 		put('A');
 		await ready(['A']);
 		tv.rule = () => [401, { detail: { error: 'Unauthorized' } }];
@@ -4195,6 +4417,7 @@ const tests = {
 		assert.equal(topicsIn().length, 0);
 	},
 	async '圖卡題材：Tavily 暫時連不上，一小時後再試；額度用完時通知'() {
+		writeSettings(OLD_SETTINGS);
 		tv.rule = () => [500, {}];
 		await dexec(MON, TENV);
 		assert.equal(egState().nextSearchAt, T(MON) + 3600 * 1000);
@@ -4316,6 +4539,7 @@ const tests = {
 		assert.equal(said(/主題「A」下面沒有「關鍵字：」/), 2);
 	},
 	async '圖卡題材：Tavily 拒絕搜尋要求（400）時通知檢查設定，隔天再試'() {
+		writeSettings(OLD_SETTINGS);
 		tv.rule = () => [400, { detail: { error: 'bad' } }];
 		await dexec(MON, TENV);
 		assert.equal(egState().nextSearchAt, T(MON) + 24 * 3600 * 1000);
@@ -4358,6 +4582,7 @@ server.listen(0, '127.0.0.1', async () => {
 	for (const [name, t] of chosen) {
 		base = fs.mkdtempSync(path.join(os.tmpdir(), 'social-'));
 		fs.mkdirSync(base + '/已發布');
+		writeProject(PROJECT);
 		calls = [];
 		rule = null;
 		resetDiscord();

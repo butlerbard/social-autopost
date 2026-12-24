@@ -33,35 +33,19 @@ const SETTINGS_TEMPLATE = [
 	'# 例：要新增主題，就在最後加一段「主題：」，下面寫幾行「關鍵字：」。',
 	'#     不要某個主題，就把那一段整段刪掉。',
 	'',
+	'# 主題：生態與自然',
+	'# 顏色：#2f5d50',
+	'# 關鍵字：社區 生態 導覽',
+	'',
 	'限定網站：gov.tw、edu.tw',
-	'',
-	'主題：生態與自然',
-	'顏色：#2f5d50',
-	'關鍵字：霧峰 北溝 生態',
-	'關鍵字：桐林 九九峰 動物 植物',
-	'',
-	'主題：歷史與文化',
-	'顏色：#7a4b2a',
-	'關鍵字：霧峰 北溝 故宮 文物',
-	'關鍵字：桐林 吉峰 甲寅 地名由來',
-	'',
-	'主題：農業與產業',
-	'顏色：#3b5b7a',
-	'關鍵字：霧峰 桐林 農業 特產',
-	'',
-	'主題：銀髮生活',
-	'顏色：#8a5a83',
-	'關鍵字：霧峰 社區照顧關懷據點 長輩',
-	'關鍵字：台中 銀髮 健康促進 活動',
-	'關鍵字：長者 防跌 健康 衛教',
 	'',
 ].join('\r\n');
 
 const RESEARCH_RULES = [
-	'你幫朝陽科技大學 USR 計畫「北溝復麗—文化、生態共融村」（台中市霧峰區北溝地區：桐林、吉峰、甲寅）的粉絲專頁，從搜尋結果挑出可以介紹給一般民眾、不受時間限制的題材。',
+	'請依計畫介紹，從搜尋結果挑出可以介紹給一般民眾、不受時間限制的題材。',
 	'規則：',
 	'- 只能根據提供的搜尋結果，不可加入搜尋結果沒有的事實、數字、年代或人名。',
-	'- 挑和指定的題材類別有關、介紹給一般民眾會有興趣的主題，和霧峰、北溝一帶有關的優先。',
+	'- 挑和指定的題材類別有關、介紹給一般民眾會有興趣的主題，和計畫介紹中的地區或內容有關的優先。',
 	'- 不要用：土地或房產買賣、標售、招標、災害或事故報告、新聞事件、活動公告、徵才、論文的謝誌或目錄、內容太少看不出重點的網頁。',
 	'- 不要寫會隨時間改變的內容：產量、排名、占比、人口、價格、補助、營業或開放時間、現任人員、「目前」「最近」的狀況。寫明年份的歷史事實可以寫，年份要一起寫出來。去掉這些後重點不足 2 句的題材就不要選。',
 	'- 適合程度差不多時，優先選日期較新的搜尋結果；日期不明的也可以選，但不要自己推測日期。',
@@ -138,9 +122,6 @@ function parseSettings(text) {
 	if (!domains) {
 		throw new Error('缺少「限定網站：」那一行，請寫例如「限定網站：gov.tw、edu.tw」');
 	}
-	if (!themes.length) {
-		throw new Error('沒有任何「主題：」，請至少寫一個主題和它的「關鍵字：」');
-	}
 	const empty = themes.find((item) => !item.keywords.length);
 	if (empty) {
 		throw new Error(`第 ${empty.line} 行的主題「${empty.name}」下面沒有「關鍵字：」，每個主題至少要有 1 行`);
@@ -148,7 +129,7 @@ function parseSettings(text) {
 	return { domains, themes: themes.map(({ name, color, keywords }) => ({ name, color, keywords })) };
 }
 
-// 設定檔不存在時放入有說明和建議內容的範本；已有的不覆蓋
+// 設定檔不存在時放入有說明和例子的範本；已有的不覆蓋
 function ensureSettings() {
 	if (fs.existsSync(EVERGREEN_SETTINGS)) {
 		return [];
@@ -436,7 +417,7 @@ async function findTopics(settings, state, now, notes) {
 			results.sort((a, b) => (a.date === b.date ? 0 : a.date < b.date ? 1 : -1));
 			let reply;
 			try {
-				reply = await geminiRequest(researchPrompt(theme, results, titles), RESEARCH_RULES, 0.4);
+				reply = await geminiRequest(researchPrompt(theme, results, titles), project.intro + '\n' + RESEARCH_RULES, 0.4);
 			} catch (error) {
 				blockAi(error, now);
 				stop = Object.assign(error, { isAi: true });
@@ -480,12 +461,17 @@ async function refillEvergreen(now) {
 	}
 	forgetNotices('evergreen:no-ai');
 	const notes = [...ensureSettings()];
+	if (!project) return notes;
 	let settings;
 	try {
 		settings = parseSettings(readText(EVERGREEN_SETTINGS));
 	} catch (error) {
 		notify([{ key: `evergreen:settings:${error.message}`, text: `⚠️ ${EVERGREEN_NAME}\\題材設定.txt 有錯，暫停找圖卡題材：${error.message}` }]);
 		return [...notes, `圖卡題材：題材設定.txt 有錯，暫停找題材（${error.message}）`];
+	}
+	if (!settings.themes.length) {
+		notify([{ key: 'evergreen:settings:empty', text: '🌱 題材設定.txt 還沒填主題，暫停找圖卡題材。\n請打開 _主題圖卡\\題材設定.txt，加入「主題：」和「關鍵字：」各至少一行。' }]);
+		return [...notes, '題材設定.txt 還沒填主題，暫停找圖卡題材'];
 	}
 	// 改好後忘掉通知紀錄，之後再寫錯同樣的地方還會通知
 	forgetNotices('evergreen:settings:');

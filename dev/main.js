@@ -79,7 +79,7 @@ const NOTE_TEMPLATE = [
 const EXAMPLE_GUIDE = [
 	'使用方式',
 	'',
-	'1. 複製這個資料夾，改成活動或主題的名稱，例如「北溝生態導覽」。名稱開頭不要有 _。',
+	'1. 複製這個資料夾，改成活動或主題的名稱，例如「社區生態導覽」。名稱開頭不要有 _。',
 	'2. 放入 1～10 張照片（JPG、PNG、HEIC）。',
 	'3. 打開 note.txt，填在冒號後面。# 開頭的是說明，不用刪。',
 	'   必填：宣傳 → 類型、主題、日期和時間、地點、重點、最晚發布時間',
@@ -693,7 +693,7 @@ function listPosts(root) {
 		return [];
 	}
 	return fs.readdirSync(root, { withFileTypes: true })
-		.filter((entry) => entry.isDirectory() && entry.name !== '已發布' && !/^[._]/.test(entry.name))
+		.filter((entry) => entry.isDirectory() && entry.name !== PROJECT_NAME && entry.name !== '已發布' && !/^[._]/.test(entry.name))
 		.map((entry) => tryLoadPost(entry.name, path.join(root, entry.name)))
 		.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hant', { numeric: true }));
 }
@@ -1639,7 +1639,7 @@ function queueNoteNotices(posts, added, now) {
 
 async function run(config, now) {
 	const today = toDate(now);
-	const notes = [];
+	const notes = loadProject();
 	// 先讀取 Discord 的圖示和回覆，再決定是否發布（包括開機後的第一次檢查）
 	let isDiscordRead = true;
 	let unread = new Set();
@@ -1665,7 +1665,7 @@ async function run(config, now) {
 	notes.push(...ensureExample());
 	const added = addMissingNotes(listPosts(ROOT));
 	notes.push(...added.map((name) => `「${name}」已放入空白的 note.txt`));
-	if (!config.dryRun && config.ai.on) {
+	if (!config.dryRun && project) {
 		notes.push(...await writeFirstDrafts(listPosts(ROOT), now));
 	}
 	if (config.ai.key && !config.ai.model) {
@@ -1955,6 +1955,7 @@ if (STEP === 'discord') {
 		return [{ json: { 結果: ['另一次檢查正在執行，本次略過'] } }];
 	}
 	try {
+		loadProject();
 		const { notes } = await syncDiscord(config, now, 'full');
 		return [{ json: { 結果: notes.length ? notes : ['Discord 讀取完成'] } }];
 	} finally {

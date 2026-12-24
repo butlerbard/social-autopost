@@ -138,7 +138,7 @@ async function manageFills(now, discord, notes) {
 	}
 
 	const active = posts.filter((post) => !returned.has(post));
-	await fillSlots(active, done, now, discord, notes);
+	if (project) await fillSlots(active, done, now, discord, notes);
 }
 
 async function fillSlots(active, done, now, discord, notes) {
