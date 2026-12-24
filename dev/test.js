@@ -1442,6 +1442,41 @@ const tests = {
 		assert.equal(gm.calls.length, 1, '額度恢復後也不重寫');
 		assert.deepEqual(tagOf('A'), ['不發佈']);
 	},
+	async '放棄 AI 寫的貼文後改 note.txt：不再請 Gemini 寫初稿'() {
+		put('A', { text: null, files: { 'note.txt': NOTE_FULL } });
+		await submitted('2026-12-21T09:30:00', GENV);
+		assert.equal(gm.calls.length, 1);
+		react(review('A'), '❌');
+		await dsync('2026-12-21T09:37:00', GENV);
+		edit('A', 'note.txt', NOTE_FULL.replace('桐林社區', '甲寅社區'));
+		await dexec('2026-12-21T10:30:00', GENV);
+		await dexec('2026-12-21T11:30:00', GENV);
+		assert.equal(gm.calls.length, 1);
+		assert(!fs.existsSync(`${base}/A/draft-v2.txt`));
+	},
+	async '記下重寫要求後把 MAX_REWRITES 改成 0：不呼叫 Gemini，這篇維持暫停'() {
+		put('A');
+		await submitted('2026-12-21T09:30:00', GENV);
+		const m = review('A');
+		react(m, '✅');
+		gm.rule = () => [429, { error: { message: 'quota' } }];
+		say('改短一點', m);
+		await dsync('2026-12-21T09:37:00', GENV);
+		assert.equal(gm.calls.length, 1);
+		gm.rule = null;
+		await dsync('2026-12-21T11:42:00', { ...GENV, MAX_REWRITES: '0' });
+		assert.equal(gm.calls.length, 1);
+		assert(!st('A').ai.request);
+		assert.equal(said(/AI 重寫的上限已調整為 0 次/), 1);
+		await dexec(MON, { ...GENV, MAX_REWRITES: '0' });
+		assert.equal(cnt(FEED), 0, '仍然暫停，不照目前的文案發布');
+	},
+	async 'MAX_REWRITES=0 時送審訊息不寫「AI 會重寫」'() {
+		put('A');
+		await submitted('2026-12-21T09:30:00', { ...GENV, MAX_REWRITES: '0' });
+		assert(!review('A').content.includes('AI 會重寫'));
+		assert(review('A').content.includes('AI 重寫已關閉'));
+	},
 	async '回覆「全文：」換文案：不改 text.txt，新版本重新送審，舊訊息失效'() {
 		put('A', { photos: 2 });
 		await submitted();

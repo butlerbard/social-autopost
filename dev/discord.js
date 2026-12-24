@@ -965,9 +965,9 @@ function buildReview(post, copy, marker) {
 		`照片：${photos.length} 張${files.length < photos.length ? `（檔案太大，只附前 ${files.length} 張，其餘請到資料夾查看）` : ''}`,
 		'⚠️ **通過表示照片已取得公開同意**',
 		'',
-		...(config.ai.on
+		...(config.ai.on && MAX_REWRITES > 0
 			? ['✅ 通過　⏭️ 這次不發　❌ 放棄貼文　🔄 請 AI 換一種寫法', `要改文案：在這則論壇貼文裡輸入修改意見，AI 會重寫（最多 ${MAX_REWRITES} 次）；或輸入「全文：」，再貼上完整文案`]
-			: ['✅ 通過　⏭️ 這次不發　❌ 放棄貼文　🔄 換語氣（AI 尚未啟用）', '要換文案：在這則論壇貼文裡輸入「全文：」，再貼上完整文案']),
+			: [`✅ 通過　⏭️ 這次不發　❌ 放棄貼文　🔄 換語氣（${config.ai.on ? 'AI 重寫已關閉，MAX_REWRITES=0' : 'AI 尚未啟用'}）`, '要換文案：在這則論壇貼文裡輸入「全文：」，再貼上完整文案']),
 		...(isNewThread ? [] : ['（這是最新版，之前的送審訊息已失效，請在這則按圖示）']),
 		...(discord && discord.lost ? ['（原本的送審訊息不見了，這是重新貼出的）'] : []),
 		marker,

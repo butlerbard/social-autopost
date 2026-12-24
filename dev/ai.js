@@ -372,7 +372,7 @@ function isNoteSettling(post, now) {
 async function writeFirstDrafts(posts, now) {
 	const notes = [];
 	const targets = posts
-		.filter((post) => post.needsAi && !post.problem && !post.materialProblem && post.photos.length && !isNoteSettling(post, now))
+		.filter((post) => post.needsAi && !post.problem && !post.materialProblem && post.photos.length && !isNoteSettling(post, now) && !isAbandoned(post))
 		.sort((a, b) => (a.tag.kind === b.tag.kind ? 0 : a.tag.kind === 'fixed' ? -1 : 1));
 	for (const post of targets) {
 		if (!canCallAi(now)) {
@@ -493,6 +493,14 @@ async function runAiRequests(posts, now, state) {
 		if (post.problem || isStarted(post) || !review || request.version !== review.version || !post.caption) {
 			delete ai.request; // 已經有新版本或開始發布，這個要求不再適用
 			saveStatus(post);
+			continue;
+		}
+		// 記下要求後才調低 MAX_REWRITES（例如改成 0 停止使用額度）：不呼叫 Gemini，這篇維持暫停
+		const used = Number.isInteger(ai.rewrites) ? ai.rewrites : 0;
+		if (used >= MAX_REWRITES) {
+			delete ai.request;
+			saveStatus(post);
+			reply(post, `AI 重寫的上限已調整為 ${MAX_REWRITES} 次，這次沒有重寫。這篇先暫停，不會照目前的文案發布；請輸入「全文：」貼上完整文案，或取消再按一次 ✅ 沿用目前的文案。`);
 			continue;
 		}
 		if (!canCallAi(now)) {
