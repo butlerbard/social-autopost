@@ -32,7 +32,8 @@ function fillDecision(post, decision, now) {
 		evergreen.released = decision;
 		Object.assign(schedule, { date: '', week: '' });
 		const undo = decision === 'skip' ? '取消 ⏭️ 再按 ✅' : '取消 ❌';
-		return `已取消 ${describeDate(evergreen.slot)} 的發文，這篇不會改排其他日期。想恢復，請在期限前${undo}；這天若已排入其他貼文就無法恢復。期限過後，題材會放回題材庫。`;
+		const end = slotEnd(evergreen.slot); // 這天起就過期
+		return `已取消 ${describeDate(evergreen.slot)} 的發文，這篇不會改排其他日期。想恢復，請在 ${describeDay(addDays(end, -1))} 以前${undo}；這天若已排入其他貼文就無法恢復。沒有恢復的話，${describeDay(end)} 會放回題材庫（${EVERGREEN_NAME}）。`;
 	}
 	if (decision !== 'approve' && !(decision === '' && evergreen.released)) return '';
 	if (!liveSlot(post, now) || fillTaken(post, [...listPosts(ROOT), ...listPosts(DONE_DIR)])) {

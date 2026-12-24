@@ -115,11 +115,15 @@ function forgetNotices(prefix) {
 	}
 }
 
-function describeDate(date) {
+function describeDay(date) {
 	const [, month, day] = date.split('-').map(Number);
 	const weekday = '日一二三四五六'[new Date(`${date}T00:00:00Z`).getUTCDay()];
+	return `${month}/${day}（${weekday}）`;
+}
+
+function describeDate(date) {
 	const time = `${String(Math.floor(config.minutes / 60)).padStart(2, '0')}:${String(config.minutes % 60).padStart(2, '0')}`;
-	return `${month}/${day}（${weekday}）${time}`;
+	return `${describeDay(date)}${time}`;
 }
 
 // 到發文時間仍未審核提醒一次；整週沒通過、素材被改、重複、過期也各通知一次

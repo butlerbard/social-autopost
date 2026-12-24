@@ -588,7 +588,7 @@ const tests = {
 		react(m, '✅');
 		await dsync(cardTime, GENV);
 		assert.equal(st('A').schedule.week, '2026-12-21');
-		assert.equal(said(/已取消 12\/21（一）12:30 的發文/), 2);
+		assert.equal(said(/已取消 12\/21（一）12:30 的發文.*請在 12\/27（日） 以前取消.*12\/28（一） 會放回題材庫/), 2);
 	},
 	async '補位：AI、圖卡、送審、本人 ✅ 才發布，成功不歸還'() {
 		const m = await fillReview();
