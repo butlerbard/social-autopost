@@ -25,7 +25,6 @@ const DAY = 24 * 60 * MINUTE;
 const TAIPEI_OFFSET = 8 * 60 * MINUTE;
 // 下面標「.env」的值會在開始執行時依 .env 改寫（見 readConfig 和 docs/設定說明.md）
 let STABLE_TIME = 5 * MINUTE; // .env WAIT_MINUTES
-let CHECK_INTERVAL = 60 * MINUTE; // .env CHECK_MINUTES，和流程的「每小時檢查」一致
 const LOCK_EXPIRE = 20 * MINUTE;
 let MAX_ATTEMPTS = 5; // .env MAX_ATTEMPTS
 const MAX_PHOTOS = 10;
@@ -95,6 +94,9 @@ const EXAMPLE_GUIDE = [
 	'',
 ].join('\r\n');
 
+const CONFIG_ERROR_FILE = path.join(ROOT, '.config-error'); // 已通知過的 .env 設定錯誤，避免每 5 分鐘通知一次
+const LAST_CHECK_MINUTES = 23 * 60 + 30; // 流程每小時 30 分檢查，當天最後一次是 23:30
+
 const NOTE_LABELS = ['類型', '主題', '日期和時間', '地點', '重點', '報名方式', '最晚發布時間'];
 const NOTE_TYPES = ['宣傳', '成果', '故事', '知識'];
 const NOTE_REQUIRED = {
@@ -105,54 +107,83 @@ const NOTE_REQUIRED = {
 };
 
 // ---------- 設定 ----------
+// .env 的值一律去掉前後空白
+function readEnv(name) {
+	return String($env[name] === undefined || $env[name] === null ? '' : $env[name]).trim();
+}
+
+// 錯誤訊息附上目前填的內容；太長的不附，避免誤貼的金鑰出現在通知裡
+function describeRaw(raw) {
+	return raw.length <= 20 ? `（目前是「${raw}」）` : '（目前填的內容太長，不顯示）';
+}
+
 // .env 的整數設定：空白用預設值，超出範圍就停下並說明，不猜
 function readNumber(name, fallback, min, max) {
-	const raw = String($env[name] === undefined ? '' : $env[name]).trim();
+	const raw = readEnv(name);
 	if (!raw) {
 		return fallback;
 	}
 	const value = Number(raw);
 	if (!/^\d+$/.test(raw) || value < min || value > max) {
-		throw new Error(`.env 的 ${name} 必須是 ${min} 到 ${max} 的整數（目前是「${raw}」）`);
+		throw new Error(`.env 的 ${name} 必須是 ${min} 到 ${max} 的整數${describeRaw(raw)}`);
 	}
 	return value;
 }
 
-function readConfig() {
-	// PUBLISH_DAYS：每週哪幾天發文；沒填時沿用舊的 PUBLISH_WEEKDAY
-	const rawDays = String($env.PUBLISH_DAYS || $env.PUBLISH_WEEKDAY || '1').replace(/\s/g, '');
-	const days = rawDays.split(/[,，、]/);
+// PUBLISH_DAYS：每週哪幾天發文。沒填時沿用舊的 PUBLISH_WEEKDAY；兩個都填而且不同時，不猜用哪一個
+function readDays() {
+	const parse = (raw) => raw.replace(/\s/g, '').split(/[,，、]/);
+	const newRaw = readEnv('PUBLISH_DAYS');
+	const oldRaw = readEnv('PUBLISH_WEEKDAY');
+	const raw = newRaw || oldRaw || '1';
+	const days = parse(raw);
 	if (!days.every((day) => /^[1-7]$/.test(day)) || new Set(days).size !== days.length) {
-		throw new Error(`.env 的 PUBLISH_DAYS 必須是 1（週一）到 7（週日），多天用逗號分開且不重複，例如 1,4（目前是「${rawDays}」）`);
+		throw new Error(`.env 的 ${newRaw || !oldRaw ? 'PUBLISH_DAYS' : 'PUBLISH_WEEKDAY'} 必須是 1（週一）到 7（週日），多天用逗號分開且不重複，例如 1,4${describeRaw(raw)}`);
 	}
-	const time = /^([01]\d|2[0-3]):([0-5]\d)$/.exec($env.PUBLISH_TIME || '12:30');
+	const sorted = days.map(Number).sort((a, b) => a - b);
+	if (newRaw && oldRaw && parse(oldRaw).map(Number).sort((a, b) => a - b).join(',') !== sorted.join(',')) {
+		throw new Error(`.env 同時有 PUBLISH_DAYS（${newRaw}）和舊的 PUBLISH_WEEKDAY（${oldRaw}），而且不一樣。請刪掉 PUBLISH_WEEKDAY 那一行，只用 PUBLISH_DAYS`);
+	}
+	return sorted;
+}
+
+function readConfig() {
+	const dryRunRaw = readEnv('DRY_RUN').toLowerCase();
+	if (!['', 'true', 'false'].includes(dryRunRaw)) {
+		throw new Error(`.env 的 DRY_RUN 只能填 true（試跑）或 false（正式發布）${describeRaw(dryRunRaw)}`);
+	}
+	const sortedDays = readDays();
+	const timeRaw = readEnv('PUBLISH_TIME') || '12:30';
+	const time = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(timeRaw);
 	if (!time) {
-		throw new Error('.env 的 PUBLISH_TIME 格式必須是 HH:MM，例如 12:30');
+		throw new Error(`.env 的 PUBLISH_TIME 格式必須是 HH:MM，例如 12:30${describeRaw(timeRaw)}`);
+	}
+	// 晚於當天最後一次檢查的時間，要到隔天才檢查得到，可能已經過了補發期限，永遠發不出去
+	if (Number(time[1]) * 60 + Number(time[2]) > LAST_CHECK_MINUTES) {
+		throw new Error(`.env 的 PUBLISH_TIME 最晚只能填 23:30（流程每小時 30 分檢查，當天最後一次是 23:30）${describeRaw(timeRaw)}`);
 	}
 	const everyWeeks = readNumber('PUBLISH_EVERY_WEEKS', 1, 1, 8);
-	const firstDate = String($env.PUBLISH_FIRST_DATE || '').trim();
-	const sortedDays = days.map(Number).sort((a, b) => a - b);
+	const firstDate = readEnv('PUBLISH_FIRST_DATE');
 	if (firstDate && !(isDate(firstDate) && sortedDays.includes(weekdayOf(firstDate)))) {
-		throw new Error(`.env 的 PUBLISH_FIRST_DATE 必須是 YYYY-MM-DD，而且是 PUBLISH_DAYS 裡的星期（目前是「${firstDate}」）`);
+		throw new Error(`.env 的 PUBLISH_FIRST_DATE 必須是 YYYY-MM-DD，而且是 PUBLISH_DAYS 裡的星期${describeRaw(firstDate)}`);
 	}
 	if (everyWeeks > 1 && !firstDate) {
 		throw new Error('.env 的 PUBLISH_EVERY_WEEKS 大於 1（隔週發）時，要填 PUBLISH_FIRST_DATE（第一次發文的日期），例如 2027-01-04');
 	}
 	const config = {
-		dryRun: String($env.DRY_RUN || 'true').trim().toLowerCase() !== 'false',
+		dryRun: dryRunRaw !== 'false',
 		days: sortedDays,
 		everyWeeks,
 		firstDate,
 		waitMinutes: readNumber('WAIT_MINUTES', 5, 1, 60),
-		checkMinutes: readNumber('CHECK_MINUTES', 60, 5, 1440),
 		maxAttempts: readNumber('MAX_ATTEMPTS', 5, 1, 20),
 		planAheadDay: readNumber('PLAN_AHEAD_DAY', 20, 1, 28),
 		maxRewrites: readNumber('MAX_REWRITES', 3, 0, 10),
 		minutes: Number(time[1]) * 60 + Number(time[2]),
-		version: $env.GRAPH_VERSION || 'v26.0',
-		pageId: $env.FB_PAGE_ID || '',
-		igId: $env.IG_USER_ID || '',
-		token: $env.META_PAGE_TOKEN || '',
+		version: readEnv('GRAPH_VERSION') || 'v27.0',
+		pageId: readEnv('FB_PAGE_ID'),
+		igId: readEnv('IG_USER_ID'),
+		token: readEnv('META_PAGE_TOKEN'),
 	};
 	if (!config.dryRun && !(config.pageId && config.igId && config.token)) {
 		throw new Error('正式發布需要在 .env 填寫 FB_PAGE_ID、IG_USER_ID、META_PAGE_TOKEN');
@@ -160,10 +191,10 @@ function readConfig() {
 	// Discord 四項都空白：不使用 Discord，審核只看 status.json；只填一部分或格式不對：不發布新貼文
 	// channel 是提醒用的文字頻道，forum 是審核用的論壇頻道
 	const discord = {
-		token: String($env.DISCORD_BOT_TOKEN || '').trim(),
-		channel: String($env.DISCORD_CHANNEL_ID || '').trim(),
-		forum: String($env.DISCORD_FORUM_ID || '').trim(),
-		user: String($env.DISCORD_USER_ID || '').trim(),
+		token: readEnv('DISCORD_BOT_TOKEN'),
+		channel: readEnv('DISCORD_CHANNEL_ID'),
+		forum: readEnv('DISCORD_FORUM_ID'),
+		user: readEnv('DISCORD_USER_ID'),
 	};
 	const isId = (value) => /^\d{15,25}$/.test(value);
 	if (!discord.token && !discord.channel && !discord.forum && !discord.user) {
@@ -175,8 +206,8 @@ function readConfig() {
 	}
 	config.discord = discord;
 	// Gemini 寫文案：金鑰和模型都要填才使用 AI（模型不在程式裡設預設值，一律看 .env），否則只有 note.txt 的資料夾會停下來
-	const key = String($env.GEMINI_API_KEY || '').trim();
-	const model = String($env.GEMINI_MODEL || '').trim();
+	const key = readEnv('GEMINI_API_KEY');
+	const model = readEnv('GEMINI_MODEL');
 	config.ai = { key, model, on: Boolean(key && model) };
 	return config;
 }
@@ -1593,11 +1624,11 @@ async function run(config, now) {
 		postpone(listDue(), now, config);
 	}
 	// 補發另一個平台不算新的一篇，沒有新貼文要發時才處理
-	// 但下次檢查前就會過期的補發要先處理
+	// 但今天結束前就會過期的補發要先處理（新貼文晚一次檢查再發，不會錯過），不依賴檢查間隔的設定
 	const retries = posts
 		.filter((item) => isStarted(item) && classify(item, now).ready)
 		.sort((a, b) => (deadlineOf(a) < deadlineOf(b) ? -1 : 1));
-	const isUrgent = retries.length && deadlineOf(retries[0]) < now + CHECK_INTERVAL;
+	const isUrgent = retries.length && deadlineOf(retries[0]) < toTime(addDays(today, 1));
 	// 讀不到 Discord 時無法確認使用者有沒有撤回通過，所以不發新貼文；補發另一個平台不受影響
 	// 論壇貼文的新訊息沒讀完的那幾篇也不發（可能漏掉換文案），其他篇不受影響
 	const newPost = isDayUsed(today) || isReserved(posts, now, config) || !isDiscordRead
@@ -1777,10 +1808,54 @@ function releaseLock() {
 	}
 }
 
+// .env 設定錯誤：在 Discord 提醒頻道通知一次（同樣的錯誤不重複通知），然後停下，不照錯的設定執行
+// 試跑模式不連線 Discord；Discord 本身的設定不完整時也無法通知，只能在 n8n 的執行紀錄看到
+async function notifyConfigError(error) {
+	const token = readEnv('DISCORD_BOT_TOKEN');
+	const channel = readEnv('DISCORD_CHANNEL_ID');
+	if (['', 'true'].includes(readEnv('DRY_RUN').toLowerCase()) || !token || !/^\d{15,25}$/.test(channel) || !fs.existsSync(ROOT)) {
+		return;
+	}
+	try {
+		if (fs.existsSync(CONFIG_ERROR_FILE) && readText(CONFIG_ERROR_FILE) === error.message) {
+			return;
+		}
+		fs.writeFileSync(CONFIG_ERROR_FILE, error.message);
+		const text = `⚠️ .env 的設定有錯，系統已停止（不讀取審核、不發布）：${error.message}\n改好後執行 docker compose up -d --force-recreate 才會生效。`;
+		const user = readEnv('DISCORD_USER_ID');
+		const mention = /^\d{15,25}$/.test(user) ? user : '';
+		try {
+			await discordRequest({ discord: { token } }, 'POST', `channels/${channel}/messages`, {
+				json: { content: `${mention ? `<@${mention}> ` : ''}${text}`.slice(0, 2000), allowed_mentions: { users: mention ? [mention] : [] } },
+			});
+		} catch (sendError) {
+			fs.unlinkSync(CONFIG_ERROR_FILE); // 沒送出去，下次再試
+		}
+	} catch (fileError) {
+		// 通知失敗不影響停下來的結果
+	}
+}
+
+function clearConfigError() {
+	try {
+		if (fs.existsSync(CONFIG_ERROR_FILE)) {
+			fs.unlinkSync(CONFIG_ERROR_FILE);
+		}
+	} catch (error) {
+		// 刪不掉只會讓同樣的錯誤下次不再通知
+	}
+}
+
 // ---------- 開始執行 ----------
-const config = readConfig();
+let config;
+try {
+	config = readConfig();
+} catch (error) {
+	await notifyConfigError(error);
+	throw error;
+}
+clearConfigError();
 STABLE_TIME = config.waitMinutes * MINUTE;
-CHECK_INTERVAL = config.checkMinutes * MINUTE;
 MAX_ATTEMPTS = config.maxAttempts;
 BATCH_DAY = config.planAheadDay;
 MAX_REWRITES = config.maxRewrites;

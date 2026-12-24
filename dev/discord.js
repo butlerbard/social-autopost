@@ -406,7 +406,7 @@ function approvedText(post, now) {
 		return '已通過，排到日期後就會發布，日期可在總覽查看。';
 	}
 	if (now >= toTime(schedule.date, config.minutes)) {
-		return '已通過，下次檢查（每小時 30 分）時發布。';
+		return '已通過，會在下次檢查時發布（預設每小時 30 分檢查一次）。';
 	}
 	return `已通過，預計 ${describeDate(schedule.date)} 發布。`;
 }

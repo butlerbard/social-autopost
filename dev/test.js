@@ -30,7 +30,7 @@ const server = http.createServer((q, r) => {
 		const body = Buffer.concat(b);
 		if (q.url.startsWith('/api/v10/')) return discordHandle(q, body, r);
 		if (q.url.startsWith('/v1beta/models/')) return geminiHandle(q, body, r);
-		const u = q.url.split('?')[0].replace('/v26.0/', ''),
+		const u = q.url.split('?')[0].replace(/^\/v\d+\.0\//, ''),
 			key = `${q.method} ${u}`;
 		calls.push({
 			key,
@@ -1744,6 +1744,45 @@ const tests = {
 		};
 		for (const [name, [value, re]] of Object.entries(bad)) await assert.rejects(() => exec(MON, { [name]: value }), re, name);
 		await assert.rejects(() => exec(MON, { PUBLISH_DAYS: '1', PUBLISH_FIRST_DATE: '2026-12-22' }), /PUBLISH_FIRST_DATE 必須是/);
+	},
+	async '.env 的發文時間晚於 23:30、DRY_RUN 拼錯、新舊發文日不同都會停下'() {
+		await assert.rejects(() => exec(MON, { PUBLISH_TIME: '23:31' }), /PUBLISH_TIME 最晚只能填 23:30/);
+		await assert.rejects(() => exec(MON, { DRY_RUN: 'flase' }), /DRY_RUN 只能填 true/);
+		await assert.rejects(() => exec(MON, { PUBLISH_DAYS: '1', PUBLISH_WEEKDAY: '3' }), /請刪掉 PUBLISH_WEEKDAY/);
+		await assert.rejects(() => exec(MON, { PUBLISH_WEEKDAY: '8' }), /PUBLISH_WEEKDAY 必須是 1/);
+		await assert.rejects(() => exec(MON, { WAIT_MINUTES: 'x'.repeat(40) }), (e) => /內容太長，不顯示/.test(e.message) && !e.message.includes('xxxx'));
+		put('A');
+		await exec('2026-12-21T09:30:00', { PUBLISH_DAYS: '3', PUBLISH_WEEKDAY: ' 3 ', PUBLISH_TIME: '23:30 ', FB_PAGE_ID: ' PG ' });
+		assert.equal(st('A').schedule.date, '2026-12-23');
+		approve('A');
+		await exec('2026-12-23T23:30:00', { PUBLISH_DAYS: '3', PUBLISH_TIME: '23:30 ', FB_PAGE_ID: ' PG ' });
+		assert(isDone('A'));
+		assert(calls.some((c) => c.key === FEED));
+	},
+	async '.env 設定錯誤：在 Discord 通知一次並停下，改好後再錯會再通知；試跑不通知'() {
+		const bad = { PUBLISH_DAYS: '8' };
+		const notices = () => said(/\.env 的設定有錯，系統已停止/);
+		await assert.rejects(() => dsync('2026-12-21T09:32:00', bad), /PUBLISH_DAYS/);
+		await assert.rejects(() => dexec('2026-12-21T09:30:00', bad), /PUBLISH_DAYS/);
+		await assert.rejects(() => dsync('2026-12-21T09:37:00', bad), /PUBLISH_DAYS/);
+		assert.equal(notices(), 1);
+		assert.equal(dc.calls.filter((c) => c.key !== `POST channels/${CH}/messages`).length, 0, '設定錯誤時不讀取審核');
+		assert.match(botTexts()[0], new RegExp(`^<@${USER}> `));
+		await dsync('2026-12-21T09:42:00');
+		await assert.rejects(() => dsync('2026-12-21T09:47:00', bad), /PUBLISH_DAYS/);
+		assert.equal(notices(), 2);
+		await assert.rejects(() => dsync('2026-12-21T09:52:00', { PUBLISH_TIME: '9:00' }), /PUBLISH_TIME/);
+		assert.equal(notices(), 3, '不同的錯誤再通知');
+		await assert.rejects(() => dsync('2026-12-21T09:57:00', { ...bad, DRY_RUN: 'true' }), /PUBLISH_DAYS/);
+		await assert.rejects(() => exec('2026-12-21T10:02:00', bad), /PUBLISH_DAYS/);
+		assert.equal(notices(), 3);
+	},
+	async '.env 設定錯誤的通知送不出去：下次再試'() {
+		dc.rule = (k) => k === `POST channels/${CH}/messages` && [500, { message: 'x' }];
+		await assert.rejects(() => dsync('2026-12-21T09:32:00', { PUBLISH_DAYS: '8' }), /PUBLISH_DAYS/);
+		dc.rule = null;
+		await assert.rejects(() => dsync('2026-12-21T09:37:00', { PUBLISH_DAYS: '8' }), /PUBLISH_DAYS/);
+		assert.equal(said(/\.env 的設定有錯/), 1);
 	},
 	async 'WAIT_MINUTES 和 MAX_REWRITES 可以在 .env 調整'() {
 		put('A');
