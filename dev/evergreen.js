@@ -529,10 +529,10 @@ async function refillEvergreen(now) {
 		notify([{
 			key: `evergreen:added:${now}`,
 			text: [
-				`🌱 新增了 ${added.length} 個圖卡題材（放在 materials\\${EVERGREEN_NAME}）：`,
-				...added.map((item) => `- ${item.theme}：${item.title}`),
-				'內容由 AI 依搜尋到的網頁整理，用到時會送審，請對照出處確認。不要的題材，把資料夾移走即可。',
-			].join('\n'),
+				`🌱 **新增了 ${added.length} 個圖卡題材**`,
+				added.map((item) => `• ${item.theme}：${item.title}`).join('\n'),
+				`內容由 AI 依搜尋到的網頁整理，用到時會送審，請對照出處確認。\n不要的題材，到 materials\\${EVERGREEN_NAME} 把資料夾移走即可。`,
+			].join(DIVIDER),
 		}]);
 	} else if (!stop && !failed.length && searches) {
 		notify([{ key: `evergreen:none:${toDate(now)}`, text: `🌱 這次沒有找到適合的圖卡題材，明天再找。一直找不到的話，可以修改 ${EVERGREEN_NAME}\\題材設定.txt 的關鍵字。` }]);

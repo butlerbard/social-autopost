@@ -1889,7 +1889,7 @@ async function notifyConfigError(error) {
 		const mention = /^\d{15,25}$/.test(user) ? user : '';
 		try {
 			await discordRequest({ discord: { token } }, 'POST', `channels/${channel}/messages`, {
-				json: { content: `${mention ? `<@${mention}> ` : ''}${text}`.slice(0, 2000), allowed_mentions: { users: mention ? [mention] : [] } },
+				json: { content: `${mention ? `<@${mention}> ` : ''}${layoutText(text)}`.slice(0, 2000), allowed_mentions: { users: mention ? [mention] : [] } },
 			});
 		} catch (sendError) {
 			fs.unlinkSync(CONFIG_ERROR_FILE); // 沒送出去，下次再試

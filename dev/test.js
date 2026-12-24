@@ -421,9 +421,9 @@ function discordHandle(q, body, r) {
 }
 const dsync = (time, env = {}, extra = {}) => exec(time, { ...DENV, ...env }, '讀取 Discord 回應', extra);
 const dexec = (time, env = {}, extra = {}) => exec(time, { ...DENV, ...env }, '', extra);
-const reviews = () => [...dc.msgs.values()].filter((m) => m.author.id === BOT && m.content.includes('送審：'));
-const review = (name) => reviews().filter((m) => m.content.includes(`送審：${name}**`)).pop();
-const botTexts = () => [...dc.msgs.values()].filter((m) => m.author.id === BOT && !m.content.includes('送審：')).map((m) => m.content);
+const reviews = () => [...dc.msgs.values()].filter((m) => m.author.id === BOT && m.content.includes('📝 **送審｜'));
+const review = (name) => reviews().filter((m) => m.content.includes(`版**\n**${name}**\n`)).pop();
+const botTexts = () => [...dc.msgs.values()].filter((m) => m.author.id === BOT && !m.content.includes('📝 **送審｜')).map((m) => m.content);
 const said = (re) => botTexts().filter((t) => re.test(t)).length;
 const seeds = (m) => m.files.map((f) => f[f.length - 3]);
 // 這一篇的論壇貼文和它目前的標籤名稱
@@ -572,6 +572,21 @@ const tests = {
 		assert.equal(st('A').schedule.week, '');
 		assert.deepEqual(topicsIn(), ['C']);
 	},
+	async '訊息排版：送審訊息用「-」分段、編號在最後一行；回覆第一句是粗體標題，只有一句的照原樣'() {
+		const m = await fillReview();
+		const blocks = m.content.split('\n-\n');
+		assert.equal(blocks[0], '📝 **送審｜第 1 版**\n**A**');
+		assert.match(blocks[1], /^🗓️ 預定發布：\*\*12\/21（一）12:30\*\*\n🖼️ 照片：4 張\n📚 主題圖卡/);
+		assert.equal(blocks[2], '⚠️ **請先對照出處，確認內容正確**');
+		assert.equal(blocks[3], '**按圖示決定**\n✅ 通過\n⏭️ 這次不發\n❌ 放棄貼文\n🔄 請 AI 換一種寫法');
+		assert.match(m.content, /\n#\S+-v1$/);
+		react(m, '❌');
+		await dsync(cardTime, GENV);
+		assert.equal(said(/^\*\*已取消 12\/21（一）12:30 的發文，這篇不會改排其他日期\*\*\n-\n想恢復.*無法恢復。\n沒有恢復的話/), 1);
+		unreact(m, '❌');
+		await dsync(cardTime, GENV);
+		assert.equal(said(/^已恢復 12\/21（一）12:30 的發文，按 ✅ 才會發布。$/), 1);
+	},
 	async '補位：取消 ❌ 恢復，⏭️ 不往後排，取消再按 ✅ 才恢復'() {
 		const m = await fillReview();
 		stock('B');
@@ -588,7 +603,7 @@ const tests = {
 		react(m, '✅');
 		await dsync(cardTime, GENV);
 		assert.equal(st('A').schedule.week, '2026-12-21');
-		assert.equal(said(/已取消 12\/21（一）12:30 的發文.*請在 12\/27（日） 以前取消.*12\/28（一） 會放回題材庫/), 2);
+		assert.equal(said(/已取消 12\/21（一）12:30 的發文.*請在 12\/27（日） 以前取消.*12\/28（一） 會放回題材庫/s), 2);
 	},
 	async '補位：AI、圖卡、送審、本人 ✅ 才發布，成功不歸還'() {
 		const m = await fillReview();
@@ -839,7 +854,7 @@ const tests = {
 		assert.match(gm.calls[0].prompt, /不要問重點裡已經有答案的問題/);
 		assert.equal(cards.drawn, cards.version);
 		assert(r.source['圖卡-1.jpg'] && r.copy['04.jpg']);
-		assert(m.content.length <= 2000 && m.content.includes('主題圖卡') && m.content.includes('請對照出處確認內容'));
+		assert(m.content.length <= 2000 && m.content.includes('主題圖卡') && m.content.includes('請先對照出處，確認內容正確'));
 		assert(!m.content.includes('照片已取得公開同意'));
 		assert.match(JSON.stringify(m.embeds), /https:\/\/example.gov.tw\/page/);
 		assert.match(JSON.stringify(m.embeds), /圖卡2內文：第一句。/);
@@ -1961,7 +1976,7 @@ const tests = {
 		const m = review('A');
 		react(m, '❌');
 		await dsync('2026-12-21T09:37:00');
-		assert.equal(said(/已放棄這篇，不會排程也不會發布.*取消 ❌/), 1);
+		assert.equal(said(/已放棄這篇，不會排程也不會發布.*取消 ❌/s), 1);
 		let o = await dexec('2026-12-21T10:30:00');
 		assert.equal(row(o, 'A').狀態, '已放棄');
 		assert.match(row(o, 'A').說明, /要恢復請在論壇貼文取消 ❌/);
@@ -2140,7 +2155,7 @@ const tests = {
 		assert.notEqual(m2.id, m1.id);
 		assert.equal(m2.embeds[0].description, '新的文案\n#新標籤');
 		assert.deepEqual(seeds(m2), [1, 2]);
-		assert.equal(said(/已換成你的文案（存成 draft-v1\.txt/), 1);
+		assert.equal(said(/已換成你的文案\*\*\n-\n新的送審訊息稍後會貼在這裡/), 1);
 		await dexec(MON);
 		await dexec('2026-12-21T13:30:00');
 		assert.equal(calls.length, 0);
@@ -2571,7 +2586,7 @@ const tests = {
 		await dexec('2026-12-21T13:30:00');
 		assert.equal(cnt(FEED), 0);
 		await dsync('2026-12-21T13:32:00');
-		assert.equal(said(/依意見重寫需要 AI 寫文案，這個功能還沒啟用.*這篇先暫停/), 1);
+		assert.equal(said(/依意見重寫需要 AI 寫文案，這個功能還沒啟用.*這篇先暫停/s), 1);
 		unreact(review('A'), '✅');
 		await dsync('2026-12-21T13:37:00');
 		react(review('A'), '✅');
@@ -2753,7 +2768,7 @@ const tests = {
 		assert.equal(calls.length, 0);
 		assert.match(row(o, 'A').審核狀態, /讀不到你的回覆/);
 		await dsync('2026-12-21T12:32:00');
-		assert.equal(said(/Message Content Intent.*先不發布/), 1);
+		assert.equal(said(/Message Content Intent.*先不發布/s), 1);
 		unreact(m, '✅');
 		await dsync('2026-12-21T12:37:00');
 		react(m, '✅');
@@ -2918,7 +2933,7 @@ const tests = {
 		assert.equal(m2.channel_id, t.id);
 		assert.equal(dc.threads.size, 2);
 		assert.match(m2.content, /這是最新版/);
-		assert.match(m2.content, /在這則論壇貼文裡輸入「全文：」/);
+		assert.match(m2.content, /輸入「全文：」再貼上完整文案/);
 		assert.equal(mineOn(m1), 0);
 		assert.equal(mineOn(m2), 4);
 		const answer = [...dc.msgs.values()].find((m) => /已換成你的文案/.test(m.content));
@@ -3094,10 +3109,10 @@ const tests = {
 		assert.equal(calls.length, 0);
 		assert.equal(st('A').review.approved, null);
 		await dsync('2026-12-21T12:32:00');
-		assert.equal(said(/沒有換文案：無法儲存.*先不發布/), 1);
+		assert.equal(said(/沒有換文案：無法儲存.*先不發布/s), 1);
 		say('全文：' + '字'.repeat(2201), m);
 		await dsync('2026-12-21T12:37:00');
-		assert.equal(said(/沒有換文案：.*超過 IG 上限.*先不發布/), 1);
+		assert.equal(said(/沒有換文案：.*超過 IG 上限.*先不發布/s), 1);
 		unreact(m, '✅');
 		await dsync('2026-12-21T12:42:00');
 		react(m, '✅');
@@ -3237,7 +3252,7 @@ const tests = {
 		await dexec(MON);
 		assert.equal(calls.length, 0);
 		await dsync('2026-12-21T12:32:00');
-		assert.equal(said(/素材暫時無法讀取.*先不發布/), 1);
+		assert.equal(said(/素材暫時無法讀取.*先不發布/s), 1);
 	},
 	async '找回論壇貼文時清單暫時讀不到：其他篇照常送審，下次再找'() {
 		put('A');
@@ -3866,7 +3881,7 @@ const tests = {
 		assert.equal(st('A').review.approved, 1);
 		say('報名地點寫錯了', review('A'));
 		await dsync('2026-12-21T09:42:00', GENV);
-		assert.equal(said(/達到上限，這次沒有重寫。這篇先暫停/), 1);
+		assert.equal(said(/達到上限，這次沒有重寫\*\*\n-\n這篇先暫停/), 1);
 		await dexec(MON, GENV);
 		assert.equal(cnt(FEED), 0);
 		assert.equal(gm.calls.length, 0);

@@ -575,5 +575,5 @@ function describeGuessed(post) {
 		return [];
 	}
 	const keys = { 類型: 'type', 主題: 'topic', 日期和時間: 'when', 地點: 'place', 報名方式: 'signup', 最晚發布時間: 'deadline' };
-	return ['🤖 **AI 從 note.txt 整理的資料，請確認：**', ...ai.guessed.map((label) => `・${label}：${ai.fields[keys[label]] || ''}`), ''];
+	return ['🤖 **AI 從 note.txt 整理的資料，請確認：**', ...ai.guessed.map((label) => `・${label}：${ai.fields[keys[label]] || ''}`)];
 }

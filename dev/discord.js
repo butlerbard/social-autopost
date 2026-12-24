@@ -126,6 +126,34 @@ function describeDate(date) {
 	return `${describeDay(date)}${time}`;
 }
 
+const DIVIDER = '\n-\n';
+
+// 依句號分句；括號和引號裡的句號不算
+function splitSentences(text) {
+	const parts = [''];
+	let depth = 0;
+	for (const char of text) {
+		parts[parts.length - 1] += char;
+		if ('「『（'.includes(char)) depth += 1;
+		if ('」』）'.includes(char)) depth = Math.max(0, depth - 1);
+		if (char === '。' && !depth) parts.push('');
+	}
+	return parts.map((part) => part.trim()).filter(Boolean);
+}
+
+// 通知和回覆送出前統一排版：第一行（或第一句）是粗體標題，用「-」隔開，其餘一句一行
+// 只有一句的照原樣；已經自己用「-」分段的不再處理
+function layoutText(text) {
+	if (text.includes(DIVIDER)) {
+		return text;
+	}
+	const parts = text.includes('\n') ? text.split('\n') : splitSentences(text);
+	if (parts.length < 2) {
+		return text;
+	}
+	return `**${parts[0].replace(/。$/, '')}**${DIVIDER}${parts.slice(1).join('\n')}`;
+}
+
 // 到發文時間仍未審核提醒一次；整週沒通過、素材被改、重複、過期也各通知一次
 function queueReviewNotices(posts, now) {
 	const items = [];
@@ -700,8 +728,8 @@ function replyWithFullText(post, text, now) {
 	}
 	if (!reason) {
 		try {
-			const name = reviseCaption(post, text, now);
-			return `已換成你的文案（存成 ${name}，原本的 text.txt 沒有修改）。新的送審訊息稍後貼在這則論壇貼文裡，請在新訊息按 ✅。`;
+			reviseCaption(post, text, now);
+			return '✅ 已換成你的文案。新的送審訊息稍後會貼在這裡，請在新訊息按 ✅。';
 		} catch (error) {
 			reason = `無法儲存（${error.message}）`;
 		}
@@ -1019,23 +1047,40 @@ function buildReview(post, copy, marker) {
 	}
 	const when = schedule.date ? describeDate(schedule.date) : '尚未排定，排到日期後在總覽顯示';
 	const isNewThread = !discord || !isDiscordId(discord.threadId);
-	const lines = [
-		`📝 **送審：${post.name}**（第 ${review.version} 版）`,
-		`預定發布：${when}`,
-		...describeGuessed(post),
-		...(post.expiresAt < Infinity ? [`最晚發布：${formatTime(post.expiresAt)}`] : []),
-		`照片：${photos.length} 張${files.length < photos.length ? `（檔案太大，只附前 ${files.length} 張，其餘請到資料夾查看）` : ''}`,
-		...(post.status.evergreen ? ['📚 主題圖卡（這天沒有貼文，由系統自動排入）'] : []),
-		post.useCards ? '⚠️ **請對照出處確認內容**' : '⚠️ **通過表示照片已取得公開同意**',
-		'',
-		...(config.ai.on && MAX_REWRITES > 0
-			? ['✅ 通過　⏭️ 這次不發　❌ 放棄貼文　🔄 請 AI 換一種寫法', `要改文案：在這則論壇貼文裡輸入修改意見，AI 會重寫（最多 ${MAX_REWRITES} 次）；或輸入「全文：」，再貼上完整文案`]
-			: [`✅ 通過　⏭️ 這次不發　❌ 放棄貼文　🔄 換語氣（${config.ai.on ? 'AI 重寫已關閉，MAX_REWRITES=0' : 'AI 尚未啟用'}）`, '要換文案：在這則論壇貼文裡輸入「全文：」，再貼上完整文案']),
-		...(isNewThread ? [] : ['（這是最新版，之前的送審訊息已失效，請在這則按圖示）']),
-		...(discord && discord.lost ? ['（原本的送審訊息不見了，這是重新貼出的）'] : []),
-		...(discord && discord.keepReject === review.version ? ['（這篇已放棄。要恢復，請在這則按 ✅ 通過；不處理就維持放棄）'] : []),
-		marker,
+	const canRewrite = config.ai.on && MAX_REWRITES > 0;
+	// 每一段用一行「-」隔開（使用者選的樣式）
+	const blocks = [
+		[`📝 **送審｜第 ${review.version} 版**`, `**${post.name}**`],
+		[
+			`🗓️ 預定發布：**${when}**`,
+			...(post.expiresAt < Infinity ? [`⏳ 最晚發布：${formatTime(post.expiresAt)}`] : []),
+			`🖼️ 照片：${photos.length} 張${files.length < photos.length ? `（檔案太大，只附前 ${files.length} 張，其餘請到資料夾查看）` : ''}`,
+			...(post.status.evergreen ? ['📚 主題圖卡：這天沒有貼文，由系統自動排入'] : []),
+		],
+		describeGuessed(post),
+		[
+			post.useCards ? '⚠️ **請先對照出處，確認內容正確**' : '⚠️ **通過表示照片已取得公開同意**',
+			...(discord && discord.keepReject === review.version ? ['⚠️ **這篇已放棄。要恢復，請在這則按 ✅ 通過；不處理就維持放棄**'] : []),
+		],
+		[
+			'**按圖示決定**',
+			'✅ 通過',
+			'⏭️ 這次不發',
+			'❌ 放棄貼文',
+			canRewrite ? '🔄 請 AI 換一種寫法' : `🔄 換語氣（${config.ai.on ? 'AI 重寫已關閉，MAX_REWRITES=0' : 'AI 尚未啟用'}）`,
+		],
+		[
+			'**想改文案，直接在這裡留言**',
+			...(canRewrite ? [`• 輸入修改意見，AI 會重寫（最多 ${MAX_REWRITES} 次）`] : []),
+			'• 輸入「全文：」再貼上完整文案，會直接換掉',
+		],
+		[
+			...(isNewThread ? [] : ['-# 這是最新版，舊的送審訊息已失效']),
+			...(discord && discord.lost ? ['-# 原本的送審訊息不見了，這是重新貼出的'] : []),
+		],
 	];
+	// 最後一行的編號用來認出這則訊息，太長時只截前面
+	const content = `${blocks.filter((block) => block.length).map((block) => block.join('\n')).join(DIVIDER).slice(0, 1999 - marker.length)}\n${marker}`;
 	const caption = copy.get('text.txt').toString('utf8').replace(/^\uFEFF/, '').trim();
 	const embeds = [{ title: 'FB 和 IG 文案（兩邊相同）', description: caption.slice(0, 4000) }];
 	if (post.status.evergreen) {
@@ -1052,7 +1097,7 @@ function buildReview(post, copy, marker) {
 	}
 	return {
 		json: {
-			content: lines.join('\n').slice(0, 2000),
+			content,
 			embeds,
 			attachments: files.map(({ name }, id) => ({ id, filename: name })),
 			allowed_mentions: { parse: [] },
@@ -1273,7 +1318,7 @@ async function sendAll(call, config, posts, donePosts, now, state, fix, forum) {
 		while (pending.length) {
 			const item = pending.shift();
 			const json = {
-				content: `${item.mention ? `<@${config.discord.user}> ` : ''}${item.text}`.slice(0, 2000),
+				content: `${item.mention ? `<@${config.discord.user}> ` : ''}${layoutText(item.text)}`.slice(0, 2000),
 				allowed_mentions: { users: item.mention ? [config.discord.user] : [] },
 			};
 			if (item.replyTo) {
