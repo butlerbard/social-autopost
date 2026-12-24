@@ -3969,6 +3969,22 @@ const tests = {
 		assert.equal(st(name).review.version, 1);
 		assert.equal(gm.calls.length, 1);
 	},
+	async 'AI 初稿沒有寫內容時重寫一次，不算使用者的重寫次數；一直沒寫就不送審'() {
+		putCards();
+		let count = 0;
+		gm.rule = () => ({ ...DRAFT_OK, body: ++count === 1 ? ' ' : DRAFT_OK.body });
+		await dexec(cardTime, GENV);
+		assert.equal(gm.calls.length, 2);
+		assert(gm.calls[1].prompt.includes('沒有寫 body'));
+		assert(draftOf('A').includes(DRAFT_OK.body));
+		assert.equal(st('A').ai.rewrites, 0);
+		gm.rule = () => ({ ...DRAFT_OK, body: undefined });
+		edit('A', 'note.txt', cardNote(['改過。', '乙。']));
+		await dexec('2026-12-21T09:30:00', GENV);
+		assert.equal(st('A').ai.fails, 1);
+		assert(!st('A').ai.draft);
+		assert.equal(reviews().length, 0);
+	},
 	// ---------- 圖卡題材 ----------
 	async '圖卡題材：沒有題材時放入設定檔、照設定搜尋並存成題材，出處只用搜尋結果，在 Discord 通知'() {
 		await dexec(MON, TENV);

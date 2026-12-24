@@ -279,7 +279,7 @@ function firstDraftPrompt(post, now, feedback, content) {
 			'- question：30 字內的一句互動問題，問讀者自己的經驗、回憶或想法（例如去過哪裡、最喜歡哪一個），不要問重點裡已經有答案的問題',
 		] : []),
 		'- opening：開頭一句話，吸引人往下看',
-		'- body：內容 2～4 句；closing：結尾一句，例如邀請或互動問題',
+		'- body：內容 2～4 句，把重點講清楚，不可空白（opening 有提問時，在這裡回答）；closing：結尾一句，例如邀請或互動問題',
 		'- hashtags：從這些挑 1～5 個和內容有關的：' + OPTIONAL_TAGS.join(' '),
 		'opening、body、closing 不要寫日期、時間、網址，程式會另外填入。',
 		...(feedback ? ['', `上一次的結果不符合規則：${feedback}，請修正。`] : []),
@@ -350,7 +350,8 @@ async function writeFirstDraft(post, now) {
 		}
 		const aiText = [result.opening, result.body, result.closing].map(clean).join('\n');
 		const caption = buildCaption(fields, result);
-		feedback = !clean(result.opening) ? '沒有寫 opening' : findAiTextProblem(aiText) || findCaptionProblem(caption);
+		const empty = ['opening', 'body'].find((key) => !clean(result[key]));
+		feedback = empty ? `沒有寫 ${empty}` : findAiTextProblem(aiText) || findCaptionProblem(caption);
 		if (!feedback) {
 			const name = nextDraftName(post.dir);
 			fs.writeFileSync(path.join(post.dir, name), caption, { flag: 'wx' });
