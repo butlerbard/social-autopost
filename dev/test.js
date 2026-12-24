@@ -3800,6 +3800,7 @@ const tests = {
 		await exec(MON, { DRY_RUN: 'true' });
 		assert.match(fs.readFileSync(ex + '/note.txt', 'utf8'), /類型（宣傳／成果／故事／知識）：\r\n主題：/);
 		assert.match(fs.readFileSync(ex + '/使用說明.txt', 'utf8'), /複製這個資料夾/);
+		assert.match(fs.readFileSync(ex + '/使用說明.txt', 'utf8'), /公開同意/);
 		fs.writeFileSync(ex + '/note.txt', '改過');
 		fs.writeFileSync(ex + '/1.jpg', jpg(1));
 		fs.writeFileSync(ex + '/text.txt', '文案');
