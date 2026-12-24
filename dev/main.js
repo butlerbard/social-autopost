@@ -209,7 +209,7 @@ function readConfig() {
 	const key = readEnv('GEMINI_API_KEY');
 	const model = readEnv('GEMINI_MODEL');
 	config.ai = { key, model, on: Boolean(key && model) };
-	// 常青題材：有 Tavily 金鑰才自動找題材；EVERGREEN_LOW 是題材少於幾個就找，0 代表不找
+	// 圖卡題材：有 Tavily 金鑰才自動找題材；EVERGREEN_LOW 是題材少於幾個就找，0 代表不找
 	config.evergreen = {
 		key: readEnv('TAVILY_API_KEY'),
 		low: readNumber('EVERGREEN_LOW', 5, 0, 50),
@@ -1641,8 +1641,8 @@ async function run(config, now) {
 			try {
 				await manageFills(now, discord, notes);
 			} catch (error) {
-				notes.push(`常青補位中斷，下次再試：${error.message}`);
-				notify([{ key: `fill-error:${error.message}`, text: `⚠️ 常青補位中斷，每小時會再試：${error.message}` }]);
+				notes.push(`自動排入主題圖卡時中斷，下次再試：${error.message}`);
+				notify([{ key: `fill-error:${error.message}`, text: `⚠️ 自動排入主題圖卡時中斷，每小時會再試：${error.message}` }]);
 			}
 		}
 	}
@@ -1910,7 +1910,7 @@ function clearConfigError() {
 }
 
 // ---------- 開始執行 ----------
-const RUN_STARTED = Date.now(); // 整個 Code 節點開始的時間，找常青題材時用來避免逾時
+const RUN_STARTED = Date.now(); // 整個 Code 節點開始的時間，找圖卡題材時用來避免逾時
 let config;
 try {
 	config = readConfig();
@@ -1964,11 +1964,11 @@ try {
 	const mode = config.dryRun ? '試跑' : '正式發布';
 	if (!isSubmit) {
 		const { notes, preview, convert, cards } = await run(config, now);
-		// 發布做完才找常青題材，出錯也不影響發布
+		// 發布做完才找圖卡題材，出錯也不影響發布
 		try {
 			notes.push(...await refillEvergreen(now));
 		} catch (error) {
-			notes.push(`找常青題材時出錯：${error.message}`);
+			notes.push(`找圖卡題材時出錯：${error.message}`);
 		}
 		return [{ json: { 模式: mode, 結果: notes, 預覽: preview || null, convert, cards } }];
 	}

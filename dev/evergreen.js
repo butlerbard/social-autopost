@@ -1,10 +1,10 @@
-// ---------- 常青題材：Tavily 搜尋 + Gemini 整理（dev/build.js 會把這段放進 main.js 的「開始執行」之前） ----------
-// _常青內容 的題材少於 EVERGREEN_LOW 時，依「題材設定.txt」的主題和關鍵字搜尋，請 Gemini 從搜尋結果挑題材
+// ---------- 圖卡題材：Tavily 搜尋 + Gemini 整理（dev/build.js 會把這段放進 main.js 的「開始執行」之前） ----------
+// _主題圖卡 的題材少於 EVERGREEN_LOW 時，依「題材設定.txt」的主題和關鍵字搜尋，請 Gemini 從搜尋結果挑題材
 // 主題、關鍵字、限定網站都由使用者在設定檔自訂，程式不寫死任何主題
 // 出處只能是這次的搜尋結果：Gemini 回覆搜尋結果的編號，網址由程式填入，不會出現編造的網址
 // 在「檢查並發布」做完發布之後才執行，出錯不影響發布
 
-const EVERGREEN_NAME = '_常青內容'; // 開頭是 _，不會被排程
+const EVERGREEN_NAME = '_主題圖卡'; // 開頭是 _，不會被排程
 const EVERGREEN_DIR = path.join(ROOT, EVERGREEN_NAME);
 const EVERGREEN_SETTINGS = path.join(EVERGREEN_DIR, '題材設定.txt');
 const EVERGREEN_FILE = path.join(ROOT, '.evergreen.json'); // 下次找題材的時間、輪到哪個主題、用過的網址
@@ -17,7 +17,7 @@ const EVERGREEN_TIME_LIMIT = 4 * MINUTE; // 找題材最多花幾分鐘，避免
 const SETTING_LABELS = ['限定網站', '主題', '顏色', '關鍵字'];
 
 const SETTINGS_TEMPLATE = [
-	'# ===== 常青題材的搜尋設定 =====',
+	'# ===== 圖卡題材的搜尋設定 =====',
 	'# 程式依這個檔案上網找題材。改完存檔即可，下次找題材時生效，不用重新啟動。',
 	'# 「#」開頭的行是說明，程式不讀；空白行也不讀。',
 	'#',
@@ -58,7 +58,7 @@ const SETTINGS_TEMPLATE = [
 ].join('\r\n');
 
 const RESEARCH_RULES = [
-	'你幫朝陽科技大學 USR 計畫「北溝復麗—文化、生態共融村」（台中市霧峰區北溝地區：桐林、吉峰、甲寅）的粉絲專頁，從搜尋結果挑出可以介紹給一般民眾的常青題材。',
+	'你幫朝陽科技大學 USR 計畫「北溝復麗—文化、生態共融村」（台中市霧峰區北溝地區：桐林、吉峰、甲寅）的粉絲專頁，從搜尋結果挑出可以介紹給一般民眾、不受時間限制的題材。',
 	'規則：',
 	'- 只能根據提供的搜尋結果，不可加入搜尋結果沒有的事實、數字、年代或人名。',
 	'- 挑和指定的題材類別有關、介紹給一般民眾會有興趣的主題，和霧峰、北溝一帶有關的優先。',
@@ -178,7 +178,7 @@ function saveEvergreenState(state) {
 	writeFileSafely(EVERGREEN_FILE, JSON.stringify({ ...state, used: state.used.slice(-MAX_USED_URLS), titles: state.titles.slice(-MAX_USED_URLS) }, null, '\t'));
 }
 
-// 已有的題材：_常青內容 裡有 note.txt 的資料夾（寫到一半的 note.txt.tmp 不算）
+// 已有的題材：_主題圖卡 裡有 note.txt 的資料夾（寫到一半的 note.txt.tmp 不算）
 function storedTopics() {
 	if (!fs.existsSync(EVERGREEN_DIR)) {
 		return [];
@@ -353,8 +353,8 @@ function topicDirName(theme, title) {
 // 每一句重點都加上「重點：」，避免句子剛好以「地點：」等項目名稱開頭時被當成其他項目
 function topicNote(theme, topic, now) {
 	return [
-		`# 常青題材：程式依網路搜尋結果自動整理（${toDate(now)}），內容可能有誤，用到時會送審，請對照出處確認。`,
-		`# 常青主題：${theme.name}`,
+		`# 圖卡題材：程式依網路搜尋結果自動整理（${toDate(now)}），內容可能有誤，用到時會送審，請對照出處確認。`,
+		`# 圖卡主題：${theme.name}`,
 		...topic.sources.map((url) => `# 出處：${url} （文章日期：${topic.dates[url] || '不明'}）`),
 		'',
 		'類型：知識',
@@ -475,8 +475,8 @@ async function refillEvergreen(now) {
 		return [];
 	}
 	if (!config.ai.on) {
-		notify([{ key: 'evergreen:no-ai', text: '已填 .env 的 TAVILY_API_KEY，但沒有設定 Gemini（GEMINI_API_KEY、GEMINI_MODEL），無法整理常青題材' }]);
-		return ['常青題材：沒有設定 Gemini，不找題材'];
+		notify([{ key: 'evergreen:no-ai', text: '已填 .env 的 TAVILY_API_KEY，但沒有設定 Gemini（GEMINI_API_KEY、GEMINI_MODEL），無法整理圖卡題材' }]);
+		return ['圖卡題材：沒有設定 Gemini，不找題材'];
 	}
 	forgetNotices('evergreen:no-ai');
 	const notes = [...ensureSettings()];
@@ -484,8 +484,8 @@ async function refillEvergreen(now) {
 	try {
 		settings = parseSettings(readText(EVERGREEN_SETTINGS));
 	} catch (error) {
-		notify([{ key: `evergreen:settings:${error.message}`, text: `⚠️ ${EVERGREEN_NAME}\\題材設定.txt 有錯，暫停找常青題材：${error.message}` }]);
-		return [...notes, `常青題材：題材設定.txt 有錯，暫停找題材（${error.message}）`];
+		notify([{ key: `evergreen:settings:${error.message}`, text: `⚠️ ${EVERGREEN_NAME}\\題材設定.txt 有錯，暫停找圖卡題材：${error.message}` }]);
+		return [...notes, `圖卡題材：題材設定.txt 有錯，暫停找題材（${error.message}）`];
 	}
 	// 改好後忘掉通知紀錄，之後再寫錯同樣的地方還會通知
 	forgetNotices('evergreen:settings:');
@@ -495,18 +495,18 @@ async function refillEvergreen(now) {
 	}
 	const state = readEvergreenState();
 	if (now < state.nextSearchAt) {
-		return [...notes, `常青題材剩 ${have} 個，${formatTime(state.nextSearchAt)} 後再找`];
+		return [...notes, `圖卡題材剩 ${have} 個，${formatTime(state.nextSearchAt)} 後再找`];
 	}
 	if (!canCallAi(now)) {
-		return [...notes, '常青題材：Gemini 目前暫停或這次的呼叫次數已用完，下次檢查再找'];
+		return [...notes, '圖卡題材：Gemini 目前暫停或這次的呼叫次數已用完，下次檢查再找'];
 	}
 	// 花點數之前先記下「隔天再找」，中途當掉或之後存檔失敗時，不會每小時重花點數
 	state.nextSearchAt = now + DAY;
 	try {
 		saveEvergreenState(state);
 	} catch (error) {
-		notify([{ key: `evergreen:state:${toDate(now)}`, text: `⚠️ 常青題材的紀錄檔（materials\\.evergreen.json）無法存檔，暫停找題材：${error.message}` }]);
-		return [...notes, `常青題材：紀錄檔無法存檔，不找題材（${error.message}）`];
+		notify([{ key: `evergreen:state:${toDate(now)}`, text: `⚠️ 圖卡題材的紀錄檔（materials\\.evergreen.json）無法存檔，暫停找題材：${error.message}` }]);
+		return [...notes, `圖卡題材：紀錄檔無法存檔，不找題材（${error.message}）`];
 	}
 	const { added, failed, searches, stop } = await findTopics(settings, state, now, notes);
 	// 正常找完隔一天再找；Tavily 暫時連不上一小時後再試，連續 3 次就改成隔天；時間不夠、一次都沒搜尋時一小時後再試
@@ -517,26 +517,26 @@ async function refillEvergreen(now) {
 	try {
 		saveEvergreenState(state);
 	} catch (error) {
-		notes.push(`常青題材的紀錄存檔失敗：${error.message}`);
+		notes.push(`圖卡題材的紀錄存檔失敗：${error.message}`);
 	}
 	if (stop && (stop.isSave || (!stop.isAi && (stop.isConfig || stop.isQuota)))) {
-		notify([{ key: `evergreen:stop:${stop.message}:${toDate(now)}`, text: `⚠️ 找常青題材失敗：${stop.message}` }]);
+		notify([{ key: `evergreen:stop:${stop.message}:${toDate(now)}`, text: `⚠️ 找圖卡題材失敗：${stop.message}` }]);
 	}
 	if (failed.length) {
-		notify([{ key: `evergreen:save:${now}`, text: `⚠️ 常青題材存檔失敗（可能是硬碟空間或權限問題）：\n${failed.map((item) => `- ${item}`).join('\n')}` }]);
+		notify([{ key: `evergreen:save:${now}`, text: `⚠️ 圖卡題材存檔失敗（可能是硬碟空間或權限問題）：\n${failed.map((item) => `- ${item}`).join('\n')}` }]);
 	}
 	if (added.length) {
 		notify([{
 			key: `evergreen:added:${now}`,
 			text: [
-				`🌱 新增了 ${added.length} 個常青題材（放在 materials\\${EVERGREEN_NAME}）：`,
+				`🌱 新增了 ${added.length} 個圖卡題材（放在 materials\\${EVERGREEN_NAME}）：`,
 				...added.map((item) => `- ${item.theme}：${item.title}`),
 				'內容由 AI 依搜尋到的網頁整理，用到時會送審，請對照出處確認。不要的題材，把資料夾移走即可。',
 			].join('\n'),
 		}]);
 	} else if (!stop && !failed.length && searches) {
-		notify([{ key: `evergreen:none:${toDate(now)}`, text: `🌱 這次沒有找到適合的常青題材，明天再找。一直找不到的話，可以修改 ${EVERGREEN_NAME}\\題材設定.txt 的關鍵字。` }]);
+		notify([{ key: `evergreen:none:${toDate(now)}`, text: `🌱 這次沒有找到適合的圖卡題材，明天再找。一直找不到的話，可以修改 ${EVERGREEN_NAME}\\題材設定.txt 的關鍵字。` }]);
 	}
-	notes.push(`常青題材：搜尋 ${searches} 次，新增 ${added.length} 個${stop ? `，中途停止：${stop.message}` : ''}`);
+	notes.push(`圖卡題材：搜尋 ${searches} 次，新增 ${added.length} 個${stop ? `，中途停止：${stop.message}` : ''}`);
 	return notes;
 }

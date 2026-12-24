@@ -475,7 +475,7 @@ function tavilyHandle(q, body, r) {
 	}
 	r.end(JSON.stringify(out));
 }
-const EG = () => `${base}/_常青內容`;
+const EG = () => `${base}/_主題圖卡`;
 const topicsIn = () => (fs.existsSync(EG()) ? fs.readdirSync(EG()).filter((f) => fs.statSync(`${EG()}/${f}`).isDirectory()) : []);
 const egState = () => JSON.parse(fs.readFileSync(`${base}/.evergreen.json`, 'utf8'));
 const research = () => gm.calls.filter((c) => c.prompt.startsWith('題材類別：'));
@@ -487,7 +487,7 @@ const NOTE_FULL = '# 說明不要傳\n類型：宣傳\n主題：生態導覽\n�
 const draftOf = (name, n = 1) => fs.readFileSync(`${base}/${name}/draft-v${n}.txt`, 'utf8');
 const caption = (m) => m.embeds[0].description;
 const cardTime = '2026-12-21T08:30:00';
-const cardNote = (points) => '# 常青主題：歷史\n# 出處：https://example.gov.tw/page\n類型：知識\n主題：北溝故事\n' + points.map((point) => '重點：' + point).join('\n');
+const cardNote = (points) => '# 圖卡主題：歷史\n# 出處：https://example.gov.tw/page\n類型：知識\n主題：北溝故事\n' + points.map((point) => '重點：' + point).join('\n');
 function putCards(points = ['第一句。', '第二句。'], photos = 0) {
 	const status = { evergreen: { slot: '2026-12-21', theme: '歷史', topic: '歷史-北溝故事' }, fb: { state: 'pending' }, ig: { state: 'pending' } };
 	put('A', { text: null, photos, files: { 'note.txt': cardNote(points), 'status.json': JSON.stringify(status) } });
@@ -500,7 +500,7 @@ async function cardReview() {
 }
 
 function stock(name = 'A', theme = '歷史', photos = 0) {
-	put('_常青內容/' + name, { text: null, photos, files: { 'note.txt': cardNote(['甲。', '乙。']).replace('歷史', theme) } });
+	put('_主題圖卡/' + name, { text: null, photos, files: { 'note.txt': cardNote(['甲。', '乙。']).replace('歷史', theme) } });
 }
 async function fillReview() {
 	stock();
@@ -568,7 +568,7 @@ const tests = {
 		assert.equal(st('Z').schedule.week, '2026-12-21');
 		unreact(m, '❌');
 		await dsync(MON, GENV);
-		assert.equal(said(/空檔已被別篇使用/), 1);
+		assert.equal(said(/這天已排入其他貼文/), 1);
 		assert.equal(st('A').schedule.week, '');
 		assert.deepEqual(topicsIn(), ['C']);
 	},
@@ -588,13 +588,13 @@ const tests = {
 		react(m, '✅');
 		await dsync(cardTime, GENV);
 		assert.equal(st('A').schedule.week, '2026-12-21');
-		assert.equal(said(/已讓出/), 2);
+		assert.equal(said(/已取消 12\/21（一）12:30 的發文/), 2);
 	},
 	async '補位：AI、圖卡、送審、本人 ✅ 才發布，成功不歸還'() {
 		const m = await fillReview();
 		assert.equal(gm.calls.length, 1);
-		assert.equal(said(/已用.*常青補位/), 1);
-		assert(m.content.includes('常青補位') && m.content.includes('對照出處') && !m.content.includes('照片已取得公開同意'));
+		assert.equal(said(/已自動排入主題圖卡「/), 1);
+		assert(m.content.includes('主題圖卡') && m.content.includes('對照出處') && !m.content.includes('照片已取得公開同意'));
 		assert(JSON.stringify(m.embeds).includes('example.gov.tw/page'));
 		assert.equal(st('A').cards.drawn, 1);
 		react(m, '✅', OTHER);
@@ -625,7 +625,7 @@ const tests = {
 		assert.notEqual(review('A').channel_id, m.channel_id);
 		await dexec('2026-12-28T12:30:00', GENV);
 		assert.equal(calls.length, 0);
-		assert.equal(said(/已移回/), 1);
+		assert.equal(said(/沒有在 .* 發布，題材已放回題材庫/), 1);
 	},
 	async '補位：部分發布、結果不明、停止重試的不歸還；確定沒發出的歸還'() {
 		await fillReview();
@@ -638,13 +638,13 @@ const tests = {
 		await dexec(nextMonday, noFill);
 		assert.deepEqual(topicsIn(), ['A']);
 	},
-	async '補位：沒寫常青主題的題材也能用，缺重點的不選'() {
+	async '補位：沒寫圖卡主題的題材也能用，缺重點的不選'() {
 		stock('A');
 		stock('B');
-		edit('_常青內容/A', 'note.txt', '類型：知識\n主題：只有主題');
-		edit('_常青內容/B', 'note.txt', '類型：知識\n主題：自己放的\n重點：甲。\n重點：乙。');
+		edit('_主題圖卡/A', 'note.txt', '類型：知識\n主題：只有主題');
+		edit('_主題圖卡/B', 'note.txt', '類型：知識\n主題：自己放的\n重點：甲。\n重點：乙。');
 		await dexec(cardTime, GENV);
-		assert.equal(st('B').evergreen.theme, '常青內容');
+		assert.equal(st('B').evergreen.theme, '主題圖卡');
 		assert.deepEqual(topicsIn(), ['A']);
 	},
 	async '補位：沒有補位紀錄的題材，裡面的檔案一個都不刪'() {
@@ -670,7 +670,7 @@ const tests = {
 		await dsync('2026-12-21T09:37:00', GENV);
 		say('圖卡1標題：新的', m);
 		await dsync('2026-12-21T09:42:00', GENV);
-		assert.equal(said(/已讓出空檔，這次沒有處理/), 1);
+		assert.equal(said(/已取消發文，這次沒有處理/), 1);
 		assert.equal(st('A').cards.version, 1);
 		unreact(m, '⏭️');
 		react(m, '✅');
@@ -703,7 +703,7 @@ const tests = {
 		await dexec(MON, GENV);
 		await submitted(nextMonday, noFill);
 		await submitted('2026-12-28T10:30:00', noFill);
-		assert.equal(said(/已移回/), 1);
+		assert.equal(said(/沒有在 .* 發布，題材已放回題材庫/), 1);
 		assert.deepEqual(fs.readdirSync(EG() + '/A'), ['note.txt']);
 	},
 	async '補位：到期但該篇圖示讀取失敗，保留到下次，標籤更新失敗有說明'() {
@@ -784,7 +784,7 @@ const tests = {
 			const target = to || from;
 			if (method === 'renameSync' && target.endsWith('/.evergreen.json')) saves++;
 			if (![target.endsWith('/A/status.json'), saves === 1, target.endsWith('/materials/A'), saves === 2,
-				target.endsWith('/A/status.json'), target.endsWith('/_常青內容/A'), target.includes('送審副本-v'), target.endsWith('/_常青內容/A/status.json')][index]) return;
+				target.endsWith('/A/status.json'), target.endsWith('/_主題圖卡/A'), target.includes('送審副本-v'), target.endsWith('/_主題圖卡/A/status.json')][index]) return;
 			failed = true;
 			throw new Error('模擬中斷');
 		};
@@ -823,7 +823,7 @@ const tests = {
 		}
 	},
 	async '圖卡：兩個重點、同批照片、主題色、出處和送審副本'() {
-		put('_常青內容', { text: null, photos: 0, files: { '題材設定.txt': '限定網站：gov.tw\n主題：歷史\n顏色：#7a4b2a\n關鍵字：北溝' } });
+		put('_主題圖卡', { text: null, photos: 0, files: { '題材設定.txt': '限定網站：gov.tw\n主題：歷史\n顏色：#7a4b2a\n關鍵字：北溝' } });
 		put('B');
 		gm.rule = () => ({ ...DRAFT_OK, cover: '封面', headings: ['甲', '乙'], question: '你知道嗎？' });
 		const m = await cardReview();
@@ -839,12 +839,12 @@ const tests = {
 		assert.match(gm.calls[0].prompt, /不要問重點裡已經有答案的問題/);
 		assert.equal(cards.drawn, cards.version);
 		assert(r.source['圖卡-1.jpg'] && r.copy['04.jpg']);
-		assert(m.content.length <= 2000 && m.content.includes('常青補位') && m.content.includes('請對照出處確認內容'));
+		assert(m.content.length <= 2000 && m.content.includes('主題圖卡') && m.content.includes('請對照出處確認內容'));
 		assert(!m.content.includes('照片已取得公開同意'));
 		assert.match(JSON.stringify(m.embeds), /https:\/\/example.gov.tw\/page/);
 		assert.match(JSON.stringify(m.embeds), /圖卡2內文：第一句。/);
 		assert.match(review('B').content, /照片已取得公開同意/);
-		assert(!review('B').content.includes('常青補位'));
+		assert(!review('B').content.includes('主題圖卡'));
 	},
 	async '圖卡：三、四、五個重點、備用文字、改 note 重新寫和畫'() {
 		const points = ['第一', '第二', '第三'];
@@ -3969,8 +3969,8 @@ const tests = {
 		assert.equal(st(name).review.version, 1);
 		assert.equal(gm.calls.length, 1);
 	},
-	// ---------- 常青題材 ----------
-	async '常青題材：沒有題材時放入設定檔、照設定搜尋並存成題材，出處只用搜尋結果，在 Discord 通知'() {
+	// ---------- 圖卡題材 ----------
+	async '圖卡題材：沒有題材時放入設定檔、照設定搜尋並存成題材，出處只用搜尋結果，在 Discord 通知'() {
 		await dexec(MON, TENV);
 		const settings = fs.readFileSync(`${EG()}/題材設定.txt`, 'utf8');
 		assert(settings.includes('\r\n限定網站：gov.tw、edu.tw\r\n') && settings.includes('主題：銀髮生活'));
@@ -3989,10 +3989,10 @@ const tests = {
 		assert.equal(egState().theme, '銀髮生活');
 		assert.equal(egState().nextSearchAt, T(MON) + 24 * 3600 * 1000);
 		await dsync('2026-12-21T12:32:00', TENV);
-		assert.equal(said(/新增了 3 個常青題材/), 1);
+		assert.equal(said(/新增了 3 個圖卡題材/), 1);
 		assert.equal(said(/生態與自然：霧峰 北溝 生態/), 1);
 	},
-	async '常青題材：新的文章排前面，日期不明的排最後，日期寫進出處'() {
+	async '圖卡題材：新的文章排前面，日期不明的排最後，日期寫進出處'() {
 		writeSettings('限定網站：gov.tw\n主題：歷史\n關鍵字：北溝');
 		const page = (n, date) => ({ title: `文章${n}`, url: `https://a.gov.tw/${n}`, content: `內容${n}`, published_date: date });
 		tv.rule = () => ({ results: [page(1, null), page(2, 'Mon, 24 Jul 2023 00:00:00 GMT'), page(3, '看不懂'), page(4, 'Thu, 06 Nov 2025 00:00:00 GMT')] });
@@ -4013,7 +4013,7 @@ const tests = {
 		assert.match(JSON.stringify(review('A').embeds), /https:\/\/example.gov.tw\/page （文章日期：2025-11-06）/);
 		assert.equal(st('A').cards.items[3].body, '資料來源：example.gov.tw');
 	},
-	async '常青題材：一天內不重找；隔天從下一個主題接著找，用過的網址不再交給 Gemini'() {
+	async '圖卡題材：一天內不重找；隔天從下一個主題接著找，用過的網址不再交給 Gemini'() {
 		await dexec(MON, TENV);
 		await dexec('2026-12-21T18:30:00', TENV);
 		assert.equal(tv.calls.length, 5);
@@ -4028,7 +4028,7 @@ const tests = {
 		assert(topicsIn().includes('銀髮生活-霧峰 社區照顧關懷據點 長輩'));
 		assert.equal(topicsIn().length, 4);
 	},
-	async '常青題材：已有 EVERGREEN_LOW 個題材就不找'() {
+	async '圖卡題材：已有 EVERGREEN_LOW 個題材就不找'() {
 		for (let i = 1; i <= 2; i++) {
 			fs.mkdirSync(`${EG()}/題材${i}`, { recursive: true });
 			fs.writeFileSync(`${EG()}/題材${i}/note.txt`, `主題：題材${i}`);
@@ -4040,13 +4040,13 @@ const tests = {
 		assert.equal(tv.calls.length, 5);
 		assert(research()[0].prompt.includes('題材1、題材2'));
 	},
-	async '常青題材：使用者自訂的主題、關鍵字和限定網站'() {
+	async '圖卡題材：使用者自訂的主題、關鍵字和限定網站'() {
 		writeSettings('# 說明\n限定網站：https://Example.org/ , npm.gov.tw\n\n主題：自訂主題\n顏色：\n關鍵字：甲　乙   丙\n');
 		await dexec(MON, TENV);
 		assert.deepEqual(tv.calls.map((c) => [c.query, c.include_domains.join()]), [['甲 乙 丙', 'example.org,npm.gov.tw']]);
 		assert.deepEqual(topicsIn(), ['自訂主題-甲 乙 丙']);
 	},
-	async '常青題材：題材設定.txt 寫錯時說明第幾行，暫停找題材'() {
+	async '圖卡題材：題材設定.txt 寫錯時說明第幾行，暫停找題材'() {
 		const cases = [
 			['限定網站：gov.tw\n主題：A\n關鍵：x\n', /第 3 行看不懂：「關鍵：x」/],
 			['限定網站：gov.tw\n關鍵字：x\n', /第 2 行的「關鍵字：」上面沒有「主題：」/],
@@ -4068,7 +4068,7 @@ const tests = {
 		assert.equal(tv.calls.length, 0);
 		assert(!fs.existsSync(`${base}/.evergreen.json`));
 	},
-	async '常青題材：Gemini 回覆的出處不在搜尋結果、格式不對或重複的題材都不收'() {
+	async '圖卡題材：Gemini 回覆的出處不在搜尋結果、格式不對或重複的題材都不收'() {
 		gm.rule = (prompt) => prompt.startsWith('題材類別：') && {
 			topics: [
 				{ title: '出處超出範圍', points: ['句子。', '句子。'], sources: [3] },
@@ -4091,7 +4091,7 @@ const tests = {
 		// 每句都有「重點：」，不會被當成「地點」
 		assert(note.includes('重點：句子。\r\n重點：地點：句子開頭像項目名稱。'));
 	},
-	async '常青題材：題材名稱有不能當資料夾名稱的字元、同名時加編號'() {
+	async '圖卡題材：題材名稱有不能當資料夾名稱的字元、同名時加編號'() {
 		fs.mkdirSync(`${EG()}/A-一半二`, { recursive: true });
 		gm.rule = (prompt) => prompt.startsWith('題材類別：') && { topics: [{ title: '一半/二', points: ['句子。', '句子。'], sources: [1] }] };
 		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：x\n');
@@ -4105,7 +4105,7 @@ const tests = {
 		// 截到 60 個字剛好以句點結尾，去掉句點
 		assert(topicsIn().includes('乙'.repeat(59)));
 	},
-	async '常青題材：Tavily 金鑰錯誤時通知、隔天再試，發布照常'() {
+	async '圖卡題材：Tavily 金鑰錯誤時通知、隔天再試，發布照常'() {
 		put('A');
 		await ready(['A']);
 		tv.rule = () => [401, { detail: { error: 'Unauthorized' } }];
@@ -4116,7 +4116,7 @@ const tests = {
 		assert.equal(egState().nextSearchAt, T(MON) + 24 * 3600 * 1000);
 		assert.equal(topicsIn().length, 0);
 	},
-	async '常青題材：Tavily 暫時連不上，一小時後再試；額度用完時通知'() {
+	async '圖卡題材：Tavily 暫時連不上，一小時後再試；額度用完時通知'() {
 		tv.rule = () => [500, {}];
 		await dexec(MON, TENV);
 		assert.equal(egState().nextSearchAt, T(MON) + 3600 * 1000);
@@ -4132,9 +4132,9 @@ const tests = {
 		assert.equal(tv.calls.length, 4);
 		assert.equal(egState().failures, 0);
 		await dsync('2026-12-22T14:32:00', TENV);
-		assert.equal(said(/找常青題材失敗：Tavily 這個月的免費額度用完了/), 1);
+		assert.equal(said(/找圖卡題材失敗：Tavily 這個月的免費額度用完了/), 1);
 	},
-	async '常青題材：Gemini 回覆無法解析時隔天再試，不每小時重花搜尋點數'() {
+	async '圖卡題材：Gemini 回覆無法解析時隔天再試，不每小時重花搜尋點數'() {
 		gm.rule = (prompt) => prompt.startsWith('題材類別：') && 'drop';
 		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：x\n');
 		await dexec(MON, TENV);
@@ -4149,7 +4149,7 @@ const tests = {
 		await dexec('2026-12-22T13:30:00', TENV);
 		assert.equal(tv.calls.length, 2);
 	},
-	async '常青題材：同一篇文章的網址參數順序不同、多了 sms 或 #，只算一次；用過的下次也認得'() {
+	async '圖卡題材：同一篇文章的網址參數順序不同、多了 sms 或 #，只算一次；用過的下次也認得'() {
 		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：x\n');
 		tv.rule = () => ({
 			results: [
@@ -4164,7 +4164,7 @@ const tests = {
 		await dexec('2026-12-22T12:30:00', TENV);
 		assert(!research()[1].prompt.includes('內容一') && !research()[1].prompt.includes('內容二') && research()[1].prompt.includes('內容三'));
 	},
-	async '常青題材：搜尋到一半失敗時，關鍵字只往後移成功的行數，下次從同一個主題接著找'() {
+	async '圖卡題材：搜尋到一半失敗時，關鍵字只往後移成功的行數，下次從同一個主題接著找'() {
 		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：a1\n關鍵字：a2\n關鍵字：a3\n主題：B\n關鍵字：b1\n');
 		tv.rule = (payload) => (payload.query === 'a2' ? [500, {}] : undefined);
 		await dexec(MON, TENV);
@@ -4176,7 +4176,7 @@ const tests = {
 		await dexec('2026-12-21T13:30:00', TENV);
 		assert.deepEqual(tv.calls.slice(2).map((c) => c.query), ['a2', 'a3', 'b1']);
 	},
-	async '常青題材：題材移走後不再找同名的；紀錄檔壞掉時從 note.txt 補回用過的網址'() {
+	async '圖卡題材：題材移走後不再找同名的；紀錄檔壞掉時從 note.txt 補回用過的網址'() {
 		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：x\n');
 		gm.rule = (prompt) => prompt.startsWith('題材類別：') && { topics: [{ title: '北溝故宮', points: ['句子。', '句子。'], sources: [1] }] };
 		await dexec(MON, TENV);
@@ -4193,7 +4193,7 @@ const tests = {
 		await dexec('2026-12-23T12:30:00', TENV);
 		assert(!research()[2].prompt.includes('example.gov.tw/x/1') && research()[2].prompt.includes('example.gov.tw/x/2'));
 	},
-	async '常青題材：題材存檔失敗時通知原因，不留下不完整的題材，也不說「沒有找到」'() {
+	async '圖卡題材：題材存檔失敗時通知原因，不留下不完整的題材，也不說「沒有找到」'() {
 		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：x\n');
 		const write = fs.writeFileSync;
 		fs.writeFileSync = (file, ...rest) => {
@@ -4207,10 +4207,10 @@ const tests = {
 		}
 		assert.equal(topicsIn().length, 0);
 		await dsync('2026-12-21T12:32:00', TENV);
-		assert.equal(said(/常青題材存檔失敗.*\n- 霧峰|常青題材存檔失敗[\s\S]*ENOSPC/), 1);
-		assert.equal(said(/沒有找到適合的常青題材/), 0);
+		assert.equal(said(/圖卡題材存檔失敗.*\n- 霧峰|圖卡題材存檔失敗[\s\S]*ENOSPC/), 1);
+		assert.equal(said(/沒有找到適合的圖卡題材/), 0);
 	},
-	async '常青題材：設定檔改好後再寫錯同樣的地方，會再通知'() {
+	async '圖卡題材：設定檔改好後再寫錯同樣的地方，會再通知'() {
 		writeSettings('限定網站：gov.tw\n主題：A\n');
 		await dexec(MON, TENV);
 		await dsync('2026-12-21T12:32:00', TENV);
@@ -4221,14 +4221,14 @@ const tests = {
 		await dsync('2026-12-22T13:32:00', TENV);
 		assert.equal(said(/主題「A」下面沒有「關鍵字：」/), 2);
 	},
-	async '常青題材：Tavily 拒絕搜尋要求（400）時通知檢查設定，隔天再試'() {
+	async '圖卡題材：Tavily 拒絕搜尋要求（400）時通知檢查設定，隔天再試'() {
 		tv.rule = () => [400, { detail: { error: 'bad' } }];
 		await dexec(MON, TENV);
 		assert.equal(egState().nextSearchAt, T(MON) + 24 * 3600 * 1000);
 		await dsync('2026-12-21T12:32:00', TENV);
 		assert.equal(said(/Tavily 拒絕這次搜尋（HTTP 400）/), 1);
 	},
-	async '常青題材：Gemini 額度用完時暫停，不存題材'() {
+	async '圖卡題材：Gemini 額度用完時暫停，不存題材'() {
 		gm.rule = (prompt) => prompt.startsWith('題材類別：') && [429, { error: { message: 'quota' } }];
 		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：x\n主題：B\n關鍵字：y\n');
 		await dexec(MON, TENV);
@@ -4236,7 +4236,7 @@ const tests = {
 		assert.equal(topicsIn().length, 0);
 		assert.equal(egState().nextSearchAt, T(MON) + 24 * 3600 * 1000);
 	},
-	async '常青題材：試跑、沒有 Tavily 金鑰、EVERGREEN_LOW=0 都不找，也不建立設定檔'() {
+	async '圖卡題材：試跑、沒有 Tavily 金鑰、EVERGREEN_LOW=0 都不找，也不建立設定檔'() {
 		await exec(MON, { ...TENV, DRY_RUN: 'true' });
 		await dexec('2026-12-21T13:30:00', GENV);
 		await dexec('2026-12-21T14:30:00', { ...TENV, EVERGREEN_LOW: '0' });
@@ -4244,7 +4244,7 @@ const tests = {
 		assert(!fs.existsSync(EG()));
 		await assert.rejects(() => exec(MON, { ...TENV, EVERGREEN_LOW: '51' }), /EVERGREEN_LOW 必須是 0 到 50/);
 	},
-	async '常青題材：有 Tavily 金鑰但沒設定 Gemini 時通知一次'() {
+	async '圖卡題材：有 Tavily 金鑰但沒設定 Gemini 時通知一次'() {
 		await dexec(MON, { TAVILY_API_KEY: 'tvly-test' });
 		await dexec('2026-12-21T13:30:00', { TAVILY_API_KEY: 'tvly-test' });
 		await dsync('2026-12-21T13:32:00', { TAVILY_API_KEY: 'tvly-test' });

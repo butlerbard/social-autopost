@@ -764,7 +764,7 @@ function handleThreadMessage(message, threadId, group, context) {
 	}
 	if (isCurrent && !isDone && post.status.evergreen && post.status.evergreen.released) {
 		// 讓出空檔的補位貼文：改了也排不進去，會卡在等新版送審
-		answer('這篇常青補位已讓出空檔，這次沒有處理。要修改，請先取消 ⏭️ 再按 ✅ 恢復，再重新輸入。');
+		answer('這篇主題圖卡已取消發文，這次沒有處理。要修改，請先取消 ⏭️ 再按 ✅ 恢復，再重新輸入。');
 		return;
 	}
 	if (!content.trim() && !(message.attachments || []).length) {
@@ -1021,7 +1021,7 @@ function buildReview(post, copy, marker) {
 		...describeGuessed(post),
 		...(post.expiresAt < Infinity ? [`最晚發布：${formatTime(post.expiresAt)}`] : []),
 		`照片：${photos.length} 張${files.length < photos.length ? `（檔案太大，只附前 ${files.length} 張，其餘請到資料夾查看）` : ''}`,
-		...(post.status.evergreen ? ['常青補位'] : []),
+		...(post.status.evergreen ? ['📚 主題圖卡（這天沒有貼文，由系統自動排入）'] : []),
 		post.useCards ? '⚠️ **請對照出處確認內容**' : '⚠️ **通過表示照片已取得公開同意**',
 		'',
 		...(config.ai.on && MAX_REWRITES > 0
@@ -1035,7 +1035,7 @@ function buildReview(post, copy, marker) {
 	const caption = copy.get('text.txt').toString('utf8').replace(/^\uFEFF/, '').trim();
 	const embeds = [{ title: 'FB 和 IG 文案（兩邊相同）', description: caption.slice(0, 4000) }];
 	if (post.status.evergreen) {
-		embeds.push({ title: '常青補位出處', description: post.sourceLines.join('\n') || 'note.txt 未列出出處' });
+		embeds.push({ title: '資料來源', description: post.sourceLines.join('\n') || 'note.txt 未列出出處' });
 	}
 	if (post.useCards) {
 		const description = post.status.cards.items.map(({ title, body }, i) => `圖卡${i + 1}標題：${title}${body ? `\n圖卡${i + 1}內文：${body}` : ''}`).join('\n\n');

@@ -1,4 +1,4 @@
-// ---------- 常青補位 ----------
+// ---------- 主題圖卡：自動排入（補位）、取消和放回題材庫 ----------
 function canFill() {
 	return !config.dryRun && config.ai.on && config.discord.state === 'on' && config.evergreen.lead > 0;
 }
@@ -32,20 +32,20 @@ function fillDecision(post, decision, now) {
 		evergreen.released = decision;
 		Object.assign(schedule, { date: '', week: '' });
 		const undo = decision === 'skip' ? '取消 ⏭️ 再按 ✅' : '取消 ❌';
-		return `已讓出 ${evergreen.slot} 的空檔，不會排到其他日期。補發期限前可${undo}，空檔還在才能恢復。期限過後題材會移回常青內容。`;
+		return `已取消 ${describeDate(evergreen.slot)} 的發文，這篇不會改排其他日期。想恢復，請在期限前${undo}；這天若已排入其他貼文就無法恢復。期限過後，題材會放回題材庫。`;
 	}
 	if (decision !== 'approve' && !(decision === '' && evergreen.released)) return '';
 	if (!liveSlot(post, now) || fillTaken(post, [...listPosts(ROOT), ...listPosts(DONE_DIR)])) {
 		evergreen.released = 'taken';
 		review.approved = null;
 		Object.assign(schedule, { date: '', week: '' });
-		return liveSlot(post, now) ? '原本的空檔已被別篇使用，無法恢復這篇常青補位。' : '原本的空檔已過期或不存在，無法恢復這篇常青補位。';
+		return liveSlot(post, now) ? '這天已排入其他貼文，無法恢復這篇主題圖卡。' : '原本的發文日已過期或不存在，無法恢復這篇主題圖卡。';
 	} else if (!decision && evergreen.released === 'skip') {
-		return '已取消 ⏭️，還要按 ✅ 才會恢復原本的空檔。';
+		return '已取消 ⏭️，還要按 ✅ 才會恢復原本的發文日。';
 	} else if (evergreen.released && (decision || evergreen.released === 'reject')) {
 		delete evergreen.released;
 		Object.assign(schedule, { date: evergreen.slot, week: evergreen.slot });
-		return decision ? approvedText(post, now) : '已恢復原本的常青補位，仍需按 ✅ 才會發布。';
+		return decision ? approvedText(post, now) : `已恢復 ${describeDate(evergreen.slot)} 的發文，按 ✅ 才會發布。`;
 	}
 	return '';
 }
@@ -79,7 +79,7 @@ async function cleanTopic(dir, discord, notes) {
 			notes.push(`「${topic}」未能改成「不發佈」：${error.message}`);
 		}
 	}
-	notify([{ key: `return:${status.id}`, text: `「${topic}」的 ${slot} 常青補位已結束，題材已移回 _常青內容。` }]);
+	notify([{ key: `return:${status.id}`, text: `主題圖卡「${topic}」沒有在 ${describeDate(slot)} 發布，題材已放回題材庫（_主題圖卡）。` }]);
 	for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
 		const name = entry.name;
 		const target = path.join(dir, name);
@@ -106,14 +106,14 @@ function fillState() {
 		|| (fill !== undefined && (!record(fill) || !Array.isArray(fill.dates) || !fill.dates.every(isDate)
 			|| typeof fill.theme !== 'string' || !record(fill.times) || !Object.values(fill.times).every(Number.isFinite)
 			|| (fill.pending !== undefined && typeof fill.pending !== 'string')))) {
-		throw new Error('.evergreen.json 內容異常，暫停補位');
+		throw new Error('.evergreen.json 內容異常，暫停自動排入主題圖卡');
 	}
 	return { ...readEvergreenState(raw), fill: fill || { dates: [], theme: '', times: {} } };
 }
 
 function announceFill(post) {
 	const { slot } = post.status.evergreen;
-	notify([{ key: `fill:${slot}`, text: `已用「${post.name}」常青補位 ${slot}，仍需按 ✅ 才會發布。要讓出空檔請按 ❌。` }]);
+	notify([{ key: `fill:${slot}`, text: `📚 ${describeDate(slot)} 還沒有貼文，已自動排入主題圖卡「${post.name}」。按 ✅ 才會發布，不想發請按 ❌。` }]);
 }
 
 async function manageFills(now, discord, notes) {
@@ -163,8 +163,8 @@ async function fillSlots(active, done, now, discord, notes) {
 		const post = tryLoadPost(name, dir);
 		if (post.problem || post.materialProblem) continue;
 		if (!post.cardTheme) post.cardTheme = topicTheme(readText(path.join(dir, 'note.txt')));
-		// 使用者自己放的題材可能沒寫「# 常青主題：」；缺主題或重點的寫不出文案，不選
-		if (!post.cardTheme) post.cardTheme = '常青內容';
+		// 使用者自己放的題材可能沒寫「# 圖卡主題：」；缺主題或重點的寫不出文案，不選
+		if (!post.cardTheme) post.cardTheme = '主題圖卡';
 		if (!post.note || !post.note.topic || !post.note.points) continue;
 		topics.push({ post, pending, theme: post.cardTheme, time: fill.times[name] || 0 });
 	}
@@ -215,7 +215,7 @@ async function fillSlots(active, done, now, discord, notes) {
 		saveEvergreenState(state);
 		const marked = readJson(path.join(post.dir, 'status.json'), {});
 		if (!marked.evergreen || marked.evergreen.slot !== slot || marked.id !== fill.pending) {
-			throw new Error(`「${topic}」的補位紀錄已變動，未移出題材`);
+			throw new Error(`「${topic}」的排入紀錄已變動，未移出題材`);
 		}
 		fs.renameSync(post.dir, target);
 		announceFill({ name: path.basename(target), status: post.status });

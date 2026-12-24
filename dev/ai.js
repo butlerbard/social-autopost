@@ -123,7 +123,7 @@ function describeAiWaiting(post) {
 }
 
 // ---------- 呼叫 Gemini ----------
-// rules：給 Gemini 的規則，預設是寫文案的規則（常青題材用另一套）
+// rules：給 Gemini 的規則，預設是寫文案的規則（圖卡題材用另一套）
 function geminiRequest(prompt, rules = AI_RULES, temperature = 0.7) {
 	const body = Buffer.from(JSON.stringify({
 		systemInstruction: { parts: [{ text: rules }] },

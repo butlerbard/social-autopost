@@ -1,4 +1,4 @@
-// ---------- 常青補位的圖卡 ----------
+// ---------- 主題圖卡：文字、排版和畫好後的檢查 ----------
 const CARD_FILE = /^圖卡-[1-9]\d*\.jpg$/;
 const CARD_ROWS = 11; // 內文最多幾行，和 build.js 的「畫圖卡」一致；28px 約可放 300 字（題材重點的上限）
 const CARD_FONT_NOTICE = '缺少圖卡字型，請執行 docker compose up -d --force-recreate';
@@ -31,7 +31,7 @@ function validCardStatus({ evergreen, cards }) {
 }
 
 function topicTheme(text) {
-	return (/^#[ \t]*常青主題[：:](.*)$/m.exec(text) || ['', ''])[1].trim();
+	return (/^#[ \t]*圖卡主題[：:](.*)$/m.exec(text) || ['', ''])[1].trim();
 }
 
 function readCards(post, content) {
