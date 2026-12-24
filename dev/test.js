@@ -1423,6 +1423,41 @@ const tests = {
 		assert.equal(st('A').review.version, 2);
 		assert.equal(gm.calls.length, 0);
 	},
+	async '放棄後刪掉送審訊息或整則論壇貼文：重新貼出但維持放棄，在新訊息按 ✅ 才恢復'() {
+		put('A');
+		put('B');
+		await submitted();
+		react(review('A'), '❌');
+		react(review('B'), '❌');
+		await dsync('2026-12-21T09:37:00');
+		dc.msgs.delete(review('A').id);
+		const t = threadOf('B');
+		dc.threads.delete(t.id);
+		for (const [id, m] of dc.msgs) if (m.channel_id === t.id) dc.msgs.delete(id);
+		await dsync('2026-12-21T09:42:00');
+		await dsync('2026-12-21T09:47:00');
+		for (const name of ['A', 'B']) {
+			assert.match(review(name).content, /這篇已放棄。要恢復，請在這則按 ✅/, name);
+			assert.equal(st(name).discord.keepReject, 1, name);
+		}
+		const o = await dexec('2026-12-21T10:30:00');
+		assert.equal(row(o, 'A').狀態, '已放棄');
+		assert.equal(row(o, 'B').狀態, '已放棄');
+		assert.equal(st('A').schedule.week, '');
+		await dsync('2026-12-21T10:32:00');
+		await dexec(MON);
+		assert.equal(cnt(FEED), 0);
+		assert.equal(said(/已放棄這篇/), 1, '重新貼出時不再回覆（B 的回覆跟著論壇貼文刪掉了）');
+		react(review('A'), '✅');
+		await dsync('2026-12-21T12:37:00');
+		assert.equal(st('A').discord.keepReject, undefined);
+		await dexec('2026-12-21T13:30:00');
+		assert(isDone('A'));
+		react(review('B'), '❌');
+		await dsync('2026-12-21T13:37:00');
+		assert.equal(st('B').discord.decision, 'reject');
+		assert.equal(said(/已放棄這篇/), 1, '在新訊息按 ❌ 不重複回覆');
+	},
 	async '有排隊中的 AI 重寫要求時按 ❌：取消要求，之後不呼叫 Gemini'() {
 		put('A');
 		await submitted('2026-12-21T09:30:00', GENV);

@@ -857,9 +857,13 @@ function isStopped(post) {
 }
 
 // 在最新一版按了 ❌（放棄貼文）：不排程、不送審，素材改了也不重新送審，取消 ❌ 才恢復
+// keepReject：放棄後送審訊息或論壇貼文被刪除，重新貼出的訊息上沒有 ❌，仍維持放棄，直到在新訊息按圖示
 function isAbandoned(post) {
 	const { review, discord } = post.status;
-	return Boolean(review) && Boolean(discord) && discord.version === review.version && discord.decision === 'reject' && !isStarted(post);
+	if (!review || !discord || isStarted(post)) {
+		return false;
+	}
+	return (discord.version === review.version && discord.decision === 'reject') || discord.keepReject === review.version;
 }
 
 // 使用 Discord 時，還要有這一版在論壇的送審訊息，而且讀到的是本人的 ✅；已發出一邊的補發不受影響

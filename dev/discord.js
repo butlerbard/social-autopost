@@ -309,6 +309,9 @@ const REVIEW_EMOJIS = [EMOJIS.approve, EMOJIS.skip, EMOJIS.reject, EMOJIS.redo];
 function carryThread(discord, keepThread = true) {
 	const old = [...(Array.isArray(discord.old) ? discord.old : []), ...(discord.messageId ? [discord.messageId] : [])].slice(-20);
 	const result = { old };
+	if (Number.isInteger(discord.keepReject)) {
+		result.keepReject = discord.keepReject;
+	}
 	if (keepThread && isDiscordId(discord.threadId)) {
 		for (const key of ['threadId', 'after', 'title', 'tag', 'titleRetryAt', 'tagRetryAt']) {
 			if (discord[key] !== undefined) {
@@ -435,6 +438,13 @@ function changeDecision(post, chosen, state, now) {
 			isHoldChanged = true;
 		}
 	}
+	// 放棄後重新貼出的送審訊息：按了 ✅ ⏭️ ❌ 任一個才改用新訊息上的圖示；舊版本留下的記號直接清掉
+	let wasKept = false;
+	if (discord.keepReject !== undefined && (discord.keepReject !== review.version || decisive.length)) {
+		wasKept = discord.keepReject === review.version;
+		delete discord.keepReject;
+		isHoldChanged = true;
+	}
 	// 只按 ❌（放棄貼文）：不會發布，所以解除暫停，排隊中的 AI 重寫要求也取消，不呼叫 Gemini
 	const isAbandon = decisive.length === 1 && decisive[0] === EMOJIS.reject && !isStarted(post);
 	if (isAbandon) {
@@ -471,6 +481,8 @@ function changeDecision(post, chosen, state, now) {
 				Object.assign(schedule, { date: '', week: '' });
 			}
 			replies.push('好的，這次不發，素材留到之後的發文日。之後要發布時，請取消 ⏭️ 再按 ✅。');
+		} else if (decision === 'reject' && wasKept) {
+			// 在重新貼出的訊息按 ❌：本來就是放棄，不再回覆
 		} else if (decision === 'reject') {
 			replies.push(isStarted(post)
 				? '這篇已經開始發布，無法放棄。已公開的貼文要刪除，請到 FB、IG 自行刪除。'
@@ -552,9 +564,10 @@ async function readReactions(call, config, post, now, state, fix) {
 		if (!isMessageGone && !isThreadGone(error)) {
 			throw error;
 		}
-		// 送審訊息或整則論壇貼文被刪除：沒有通過的證據，撤回並重新貼一次
+		// 送審訊息或整則論壇貼文被刪除：沒有通過的證據，撤回並重新貼一次；已放棄的維持放棄
+		const keepReject = isAbandoned(post) ? post.status.review.version : undefined;
 		post.status.review.approved = null;
-		post.status.discord = { ...carryThread(discord, isMessageGone), lost: true };
+		post.status.discord = { ...carryThread(discord, isMessageGone), lost: true, ...(keepReject ? { keepReject } : {}) };
 		saveStatus(post);
 		return;
 	}
@@ -750,10 +763,11 @@ function handleThreadMessage(message, threadId, group, context) {
 
 function loseThread(group) {
 	for (const post of group) {
+		const keepReject = isAbandoned(post) ? post.status.review.version : undefined;
 		if (!isStarted(post)) {
 			post.status.review.approved = null;
 		}
-		post.status.discord = { ...carryThread(post.status.discord, false), lost: true };
+		post.status.discord = { ...carryThread(post.status.discord, false), lost: true, ...(keepReject ? { keepReject } : {}) };
 		saveStatus(post);
 	}
 }
@@ -970,6 +984,7 @@ function buildReview(post, copy, marker) {
 			: [`✅ 通過　⏭️ 這次不發　❌ 放棄貼文　🔄 換語氣（${config.ai.on ? 'AI 重寫已關閉，MAX_REWRITES=0' : 'AI 尚未啟用'}）`, '要換文案：在這則論壇貼文裡輸入「全文：」，再貼上完整文案']),
 		...(isNewThread ? [] : ['（這是最新版，之前的送審訊息已失效，請在這則按圖示）']),
 		...(discord && discord.lost ? ['（原本的送審訊息不見了，這是重新貼出的）'] : []),
+		...(discord && discord.keepReject === review.version ? ['（這篇已放棄。要恢復，請在這則按 ✅ 通過；不處理就維持放棄）'] : []),
 		marker,
 	];
 	const caption = copy.get('text.txt').toString('utf8').replace(/^\uFEFF/, '').trim();
