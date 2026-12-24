@@ -4,6 +4,34 @@
 
 **沒有通過審核的內容一律不會發布。** 送審時 Bot 會在你的私人 Discord 論壇頻道貼出文案和預覽圖，你按 ✅ 才會發布（見「四、設定 Discord 審核」）。資料夾只放 `note.txt` 時，由 Gemini 依內容寫文案（見「五、設定 Gemini 寫文案」）；放 `text.txt` 則直接用你寫的文案。
 
+## 系統架構：東西放在哪裡
+
+所有處理都在 n8n 裡執行。n8n 外面只有兩樣東西：你的素材資料夾，和放金鑰、設定的 `.env`。
+
+```mermaid
+flowchart LR
+	env[".env<br>金鑰和設定"] -->|啟動時讀入| n8n
+	subgraph n8n["n8n（Docker）"]
+		direction TB
+		t1["每小時 30 分"] --> p["檢查並發布"]
+		p --> c["轉檔方塊"] --> s["完成送審"] --> x["寫入總覽.xlsx"]
+		t2["每 5 分鐘"] --> d["讀取 Discord 回應"]
+	end
+	m["materials 資料夾<br>素材、status.json"] <--> n8n
+	n8n <--> dc["Discord<br>審核"]
+	n8n --> g["Gemini<br>寫文案"]
+	n8n --> meta["FB、IG<br>發布"]
+```
+
+| 在哪裡 | 放什麼 | 你需要動嗎 |
+|---|---|---|
+| n8n 的流程 | 所有判斷規則、發布、審核、呼叫 Gemini。「檢查並發布」「完成送審」「讀取 Discord 回應」這三個 Code 方塊是主要程式，點開方塊看「Notes」有說明 | 不用。只有改檢查時間時才動（見 `docs/設定說明.md`） |
+| `.env` | 金鑰、token、發文頻率等設定 | 換金鑰、改發文日時改這裡，改完重建容器 |
+| `materials` 資料夾 | 你的素材；系統另外在每篇資料夾寫 `status.json` 記錄狀態，在根目錄寫 `總覽.xlsx` | 放素材、看總覽 |
+| `dev` 資料夾 | 程式的原始碼和測試，`dev/build.js` 會把它們包進 `workflows/publish.json` | 不用，n8n 執行時不會讀這個資料夾 |
+
+為什麼規則寫成程式，不用 n8n 的方塊一個一個接：審核版本、放棄、補發期限、發到一半要接著發等規則很多，用方塊接會有好幾百個，也無法自動測試；寫成程式可以用模擬的 Discord、Gemini、Meta 跑兩百多項測試，確認每次修改沒有改壞。金鑰放 `.env` 而不是 n8n 的 Credentials，是因為 Code 方塊讀不到 n8n 存的金鑰。
+
 ## 開始之前：指令都在 PowerShell 輸入
 
 Windows 有兩種輸入指令的視窗：PowerShell 和「命令提示字元」（cmd）。**這份說明的指令全部在 PowerShell 輸入，不要用命令提示字元**，有些指令在命令提示字元無法執行。

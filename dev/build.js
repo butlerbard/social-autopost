@@ -24,6 +24,8 @@ const mainCode = (step) => {
 	}
 	return `${source.replace(marker, `const STEP = '${step}';`).replace(start, () => `${code('discord.js')}\n\n${code('ai.js')}\n\n${start}`)}\n\n${code('jpeg.js')}`;
 };
+// 在 n8n 畫面上，方塊下方顯示的說明（點開方塊的 Settings → Notes 也看得到）
+const note = (text) => ({ notes: text, notesInFlow: true });
 // 轉檔的任何一步出錯都要繼續走到「完成送審」，由它判斷哪一篇失敗
 const keepGoing = { onError: 'continueRegularOutput', alwaysOutputData: true };
 const main = (name) => ({ main: [[{ node: name, type: 'main', index: 0 }]] });
@@ -32,15 +34,15 @@ const wf = {
 	nodes: [
 		node('a1', '每小時檢查', 'scheduleTrigger', 1.2, [0, 0], {
 			rule: { interval: [{ field: 'hours', hoursInterval: 1, triggerAtMinute: 30 }] },
-		}),
+		}, note('每小時 30 分執行。.env 的 PUBLISH_TIME 最晚 23:30 是依這個時間算的')),
 		node('a2', 'n8n 啟動時檢查', 'n8nTrigger', 1, [0, 200], { events: ['init'] }),
 		node('a3', '手動執行', 'manualTrigger', 1, [0, 400], {}),
 		// 和每小時 30 分的發布檢查錯開
 		node('a4', '每 5 分鐘讀取 Discord', 'scheduleTrigger', 1.2, [0, 700], {
 			rule: { interval: [{ field: 'cronExpression', expression: '2-59/5 * * * *' }] },
 		}),
-		codeNode('d1', '讀取 Discord 回應', [260, 700], mainCode('discord')),
-		codeNode('b1', '檢查並發布', [260, 200], mainCode('publish')),
+		codeNode('d1', '讀取 Discord 回應', [260, 700], mainCode('discord'), note('讀取 ✅ ⏭️ ❌ 🔄 和留言、請 AI 重寫、貼出送審訊息和通知。不發布。程式原始碼：dev/main.js、discord.js、ai.js')),
+		codeNode('b1', '檢查並發布', [260, 200], mainCode('publish'), note('檢查素材、排日期、請 AI 寫初稿、發布已通過且到期的貼文，再列出要轉檔的照片。設定看 .env，原始碼：dev/main.js')),
 		node('c1', '有照片要轉檔？', 'if', 2.2, [520, 200], {
 			conditions: {
 				options: { caseSensitive: true, leftValue: '', typeValidation: 'strict', version: 2 },
@@ -94,7 +96,7 @@ const wf = {
 			dataPropertyName: 'data',
 			options: {},
 		}, keepGoing),
-		codeNode('c8', '完成送審', [2340, 200], mainCode('submit')),
+		codeNode('c8', '完成送審', [2340, 200], mainCode('submit'), note('檢查轉好的照片、建立送審副本，產生總覽.xlsx 的內容。送審訊息由「讀取 Discord 回應」貼出')),
 		codeNode('b2', '總覽有變動才繼續', [2600, 200], code('rows.js')),
 		node('b3', '轉成 Excel', 'convertToFile', 1.1, [2860, 200], {
 			operation: 'xlsx',
