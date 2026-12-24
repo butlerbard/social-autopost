@@ -516,6 +516,11 @@ function changeDecision(post, chosen, state, now) {
 	if (discord.hold) {
 		decision = 'hold';
 	}
+	// 文案有 Discord 代碼的不能通過（在 Discord 上看起來正常，使用者不容易發現）
+	const code = decision === 'approve' && !isStarted(post) && DISCORD_CODE.exec(post.caption || '');
+	if (code) {
+		decision = 'code';
+	}
 	const before = discord.decision || '';
 	const approved = decision === 'approve' ? review.version : null;
 	const replies = [];
@@ -523,8 +528,10 @@ function changeDecision(post, chosen, state, now) {
 
 	review.approved = approved;
 	if (decision !== before) {
-		const reply = post.status.evergreen && !isStarted(post) && fillDecision(post, decision, now);
-		if (reply) {
+		const reply = post.status.evergreen && !isStarted(post) && fillDecision(post, code ? 'approve' : decision, now); // 有代碼時也先恢復空檔，才能用「全文：」修正
+		if (code && !(post.status.evergreen && post.status.evergreen.released)) {
+			replies.push(`還不能通過，文案裡有 Discord 的特殊代碼（${code[0]}），發到 FB、IG 會變成看不懂的文字。請用「全文：」重新貼一次完整文案，再到新的送審訊息按 ✅。`);
+		} else if (reply) {
 			replies.push(reply);
 		} else if (decision === 'conflict') {
 			replies.push(`同時有 ${decisive.join(' ')}，我不確定要怎麼做，這篇先不發布。請只留一個圖示。`);
@@ -754,6 +761,34 @@ function adoptReview(message, group) {
 	}
 }
 
+// Discord 的內部代碼：頻道 <#數字>、提到的人或身分組 <@數字>、自訂表情 <:名稱:數字>。發到 FB、IG 會變成看不懂的文字
+const DISCORD_CODE = /<(?:#|@[!&]?|a?:\w+:)\d+>/;
+
+// 輸入的 hashtag 和頻道或分類同名時，Discord 會換成 <#數字>，這裡換回 #名稱；查不到的留著，由後面擋下
+// 連線失敗時往外丟，這則訊息下次再讀
+async function restoreTags(call, content, post, context) {
+	if (!/<#\d+>/.test(content)) {
+		return content;
+	}
+	if (!context.channels) {
+		try {
+			const list = await call('GET', `guilds/${context.guildId}/channels`);
+			context.channels = new Map((Array.isArray(list) ? list : []).map((item) => [String(item.id), item.name]));
+		} catch (error) {
+			if (error.status !== 403 && error.status !== 404) {
+				throw error;
+			}
+			context.channels = new Map();
+		}
+	}
+	// 文字頻道的名稱一律小寫，原文或計畫設定有同樣的標籤時照那個大小寫
+	const known = [...tagsIn(post.caption || ''), ...(project ? [...project.fixed, ...project.optional].map((tag) => tag.slice(1)) : [])];
+	return content.replace(/<#(\d+)>/g, (code, id) => {
+		const name = context.channels.get(id);
+		return name ? `#${known.find((tag) => tag.toLowerCase() === name.toLowerCase()) || name}` : code;
+	});
+}
+
 // 論壇貼文裡的訊息一律當成對這一篇的回應，不用按「回覆」
 function handleThreadMessage(message, threadId, group, context) {
 	const { config, now, state } = context;
@@ -813,6 +848,9 @@ function handleThreadMessage(message, threadId, group, context) {
 		answer(isDiscordId(discord.messageId) && discord.version === review.version
 			? '這則是對舊版送審訊息的回應，沒有處理。請看最新的送審訊息後重新輸入。'
 			: '新版的送審訊息還沒貼出，這則沒有處理。請等新的送審訊息出現後再輸入。');
+	} else if (DISCORD_CODE.test(content)) {
+		holdPost(post);
+		reply(`這則訊息沒有處理，裡面有 Discord 的特殊代碼（${DISCORD_CODE.exec(content)[0]}），發到 FB、IG 會變成看不懂的文字。請拿掉提到的人、頻道或自訂表情後重新輸入。這段期間這篇不會發布；要沿用原本的內容，請取消再按一次 ✅。`);
 	} else {
 		// 一般貼文只攔下明確的圖卡指令，其他「圖卡…」開頭的留言照舊當成修改意見
 		if (post.useCards ? /^\s*圖卡/.test(content) : /^\s*圖卡\s*[0-9０-９]+\s*(標題|內文)\s*[：:]/.test(content)) {
@@ -858,6 +896,9 @@ async function readThread(call, threadId, group, context) {
 				.filter((message) => message && isDiscordId(message.id) && compareId(message.id, after) > 0)
 				.sort((a, b) => compareId(a.id, b.id));
 			for (const message of batch) {
+				if (message.author && message.author.id === context.config.discord.user && typeof message.content === 'string') {
+					message.content = await restoreTags(call, message.content, group[0], context);
+				}
 				setCursor(message.id);
 				handleThreadMessage(message, threadId, group, context);
 				after = message.id;
@@ -1206,7 +1247,7 @@ function desiredTag(post, now, isDone) {
 		return FORUM_TAGS.pending;
 	}
 	if (post.problem || /需人工確認|部分發布|發布失敗|素材有問題/.test(label)
-		|| (isCurrent && ['conflict', 'hold'].includes(discord.decision))
+		|| (isCurrent && ['conflict', 'hold', 'code'].includes(discord.decision))
 		|| (discord && review && discord.failedVersion === review.version)) {
 		return FORUM_TAGS.attention;
 	}
@@ -1412,7 +1453,7 @@ async function syncDiscord(config, now, mode) {
 		if (mode === 'full') {
 			await recoverThreads(call, posts, forum, state);
 		}
-		const context = { config, now, state, answers: 0 };
+		const context = { config, now, state, answers: 0, guildId: forum.guildId };
 		await readNoticeMessages(call, config, context);
 		// 篇數多時次數可能不夠：快要發布的先讀，已放棄的最後；同一類中久沒讀的先讀
 		const order = sortForReading(posts, state);
@@ -1443,7 +1484,8 @@ async function syncDiscord(config, now, mode) {
 		ok = true;
 		if (mode === 'full') {
 			try {
-				await runAiRequests(posts, now, state);
+				// 留言還沒讀完的先不重寫：建立新版後，沒讀到的留言會被當成對舊版的回應
+				await runAiRequests(posts.filter((post) => !unread.has(threadOf(post))), now, state);
 			} catch (error) {
 				notes.push(`AI 重寫時發生錯誤：${error.message}`);
 			}

@@ -913,7 +913,7 @@ function isApproved(post) {
 		return true;
 	}
 	return Boolean(discord) && Boolean(discord.threadId) && discord.version === review.version && discord.decision === 'approve'
-		&& !hasPendingRewrite(post);
+		&& !hasPendingRewrite(post) && !DISCORD_CODE.test(post.caption || '');
 }
 
 // 每週的貼文只在當週有效；所有貼文都不能超過最晚發布時間
@@ -1792,7 +1792,7 @@ function describeReview(post) {
 		return `已放棄（第 ${review.version} 版）`;
 	}
 	const discord = post.status.discord;
-	const decisions = { skip: '，這次不發（⏭️）', reject: '，已放棄（❌）', conflict: '，圖示衝突，請只留一個', hold: '，讀不到你的回覆，暫停' };
+	const decisions = { skip: '，這次不發（⏭️）', reject: '，已放棄（❌）', conflict: '，圖示衝突，請只留一個', hold: '，讀不到你的回覆，暫停', code: '，文案有 Discord 代碼，請用「全文：」重貼' };
 	let extra = '';
 	if (discord && discord.failedVersion === review.version) {
 		extra = `，Discord 送審訊息失敗：${discord.error}`;

@@ -353,6 +353,7 @@ function discordHandle(q, body, r) {
 	const unknown = () => send(404, { message: 'Unknown Channel', code: 10003 });
 	if (seg[0] === 'guilds') {
 		if (seg[1] !== GUILD) return send(404, { message: 'Unknown Guild', code: 10004 });
+		if (seg[2] === 'channels') return reply(200, [{ id: '700000000000000001', name: 'USR', type: 4 }, { id: '700000000000000002', name: 'abc', type: 0 }]);
 		return reply(200, { threads: [...dc.threads.values()].filter((t) => !t.thread_metadata.archived).map(threadView), members: [] });
 	}
 	if (seg[0] !== 'channels') return unknown();
@@ -2398,6 +2399,92 @@ const tests = {
 		await submitted('2026-12-21T09:30:00', { ...GENV, MAX_REWRITES: '0' });
 		assert(!review('A').content.includes('AI 會重寫'));
 		assert(review('A').content.includes('AI 重寫已關閉'));
+	},
+	async 'Discord 代碼：和頻道同名的 hashtag 換回文字，大小寫照原文，查清單失敗下次再讀'() {
+		put('A', { text: '原文 #ABC' });
+		await submitted();
+		say('全文：新的文案\n#北溝 <#700000000000000001> <#700000000000000002>', review('A'));
+		dc.rule = (key) => key === `GET guilds/${GUILD}/channels` && [500, {}];
+		await dsync('2026-12-21T09:37:00');
+		assert(!fs.existsSync(base + '/A/draft-v1.txt'));
+		dc.rule = null;
+		await dsync('2026-12-21T09:42:00');
+		assert.equal(draftOf('A'), '新的文案\n#北溝 #USR #ABC');
+	},
+	async 'Discord 代碼：換不回來的頻道、提到的人和自訂表情不換文案，先暫停並說明'() {
+		for (const [i, code] of ['<#799999999999999999>', '<@700000000000000003>', '<:smile:700000000000000004>'].entries()) {
+			const name = 'A' + i;
+			put(name);
+			await submitted();
+			react(review(name), '✅');
+			say('全文：文案 ' + code, review(name));
+			await dsync('2026-12-21T09:37:00');
+			assert(!fs.existsSync(base + '/' + name + '/draft-v1.txt'), code);
+			assert.equal(st(name).review.approved, null);
+			assert(dc.calls.some((c) => c.payload && (c.payload.content || '').includes(code)), code);
+		}
+	},
+	async 'Discord 代碼：文案已經有代碼時按 ✅ 不通過也不發布，重新貼「全文：」後可以通過'() {
+		put('A', { text: '文案 <#700000000000000001>' });
+		await submitted();
+		react(review('A'), '✅');
+		await dsync('2026-12-21T09:37:00');
+		assert.equal(st('A').review.approved, null);
+		await dexec('2026-12-21T12:30:00');
+		assert.equal(st('A').fb.state, 'pending');
+		say('全文：文案 <#700000000000000001>', review('A'));
+		await dsync('2026-12-21T12:37:00');
+		assert.equal(draftOf('A'), '文案 #USR');
+		react(review('A'), '✅');
+		await dsync('2026-12-21T12:42:00');
+		assert.equal(st('A').review.approved, 2);
+	},
+	async 'Discord 代碼：更新前已通過的，圖示讀取失敗也不會沿用舊的通過發布'() {
+		put('A', { text: '文案 <#700000000000000001>' });
+		await submitted();
+		react(review('A'), '✅');
+		const status = st('A');
+		status.review.approved = 1;
+		Object.assign(status.discord, { decision: 'approve', seen: ['✅'] });
+		edit('A', 'status.json', JSON.stringify(status));
+		let failed = 0;
+		dc.rule = (key) => key.includes('/reactions/') && failed++ < 1 && [500, {}];
+		await dexec('2026-12-21T12:30:00');
+		assert(failed > 0);
+		assert.equal(st('A').fb.state, 'pending');
+		assert.equal(st('A').ig.state, 'pending');
+	},
+	async 'Discord 代碼：查頻道失敗時先不請 AI 重寫，後面的「全文：」不會遺失'() {
+		put('A');
+		await submitted(undefined, GENV);
+		say('短一點', review('A'));
+		say('全文：我的文案 <#700000000000000001>', review('A'));
+		dc.rule = (key) => key === `GET guilds/${GUILD}/channels` && [500, {}];
+		await dsync('2026-12-21T09:37:00', GENV);
+		assert.equal(gm.calls.length, 0);
+		dc.rule = null;
+		await dsync('2026-12-21T09:42:00', GENV);
+		assert.equal(draftOf('A'), '我的文案 #USR');
+		assert.equal(gm.calls.length, 0);
+	},
+	async 'Discord 代碼：取消 ⏭️ 再按 ✅ 的主題圖卡，恢復空檔後可以用「全文：」修正'() {
+		await fillReview();
+		edit('A', 'draft-v1.txt', '文案 <#700000000000000001>');
+		await dexec('2026-12-21T10:30:00', GENV);
+		await dsync('2026-12-21T10:32:00', GENV);
+		const m = review('A');
+		react(m, '⏭️');
+		await dsync('2026-12-21T10:37:00', GENV);
+		assert.equal(st('A').schedule.week, '');
+		unreact(m, '⏭️');
+		react(m, '✅');
+		await dsync('2026-12-21T10:42:00', GENV);
+		assert.equal(st('A').schedule.week, '2026-12-21');
+		assert.equal(st('A').review.approved, null);
+		assert.equal(said(/還不能通過/), 1);
+		say('全文：文案 <#700000000000000001>', m);
+		await dsync('2026-12-21T10:47:00', GENV);
+		assert.equal(draftOf('A', 2), '文案 #USR');
 	},
 	async '回覆「全文：」換文案：不改 text.txt，新版本重新送審，舊訊息失效'() {
 		put('A', { photos: 2 });
