@@ -935,9 +935,53 @@ const tests = {
 		assert.match(st('A').cards.error, /JPG/);
 		await exec(cardTime, GENV, '', { afterDraw: () => setStatus('A', (s) => s.cards.version++) });
 		assert.equal(st('A').cards.drawn, 0);
+		assert(!st('A').review);
 		await exec(cardTime, GENV);
 		assert.equal(st('A').cards.drawn, 2);
-		assert(!st('A').review);
+		assert.equal(st('A').review.version, 1);
+		assert.equal(st('A').review.approved, null);
+	},
+	async '等素材穩定：程式自己存狀態不重新計時；使用者剛改文字、剛放照片仍然要等'() {
+		const realNow = () => new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 19);
+		const ago = (file, seconds) => fs.utimesSync(`${base}/A/${file}`, Date.now() / 1000 - seconds, Date.now() / 1000 - seconds);
+		put('A');
+		await submitted(realNow());
+		edit('A', 'text.txt', '改過一次');
+		react(review('A'), '✅');
+		await dsync(realNow());
+		assert(Date.now() - fs.statSync(`${base}/A`).mtimeMs < 60000, '存狀態會更新資料夾時間');
+		await dexec(realNow());
+		assert.equal(st('A').review.version, 2);
+		assert.equal(st('A').review.approved, null);
+		// 剛改文字
+		fs.writeFileSync(`${base}/A/text.txt`, '改過兩次');
+		await dexec(realNow());
+		assert.equal(st('A').review.version, 2);
+		// 上面執行後檔案時間會變舊；複製進來的照片保留原本的舊時間，只看得出資料夾剛變動
+		fs.writeFileSync(`${base}/A/2.jpg`, jpg(2));
+		ago('2.jpg', 9999);
+		ago('status.json', 60);
+		await dexec(realNow());
+		assert.equal(st('A').review.version, 2);
+		// 放照片後，程式又存一次狀態，也不能忘記照片剛放進來
+		fs.writeFileSync(`${base}/A/3.jpg`, jpg(3));
+		ago('3.jpg', 9999);
+		ago('status.json', 60);
+		react(review('A'), '✅');
+		await dsync(realNow());
+		await dexec(realNow());
+		assert.equal(st('A').review.version, 2);
+		assert.equal(calls.length, 0);
+	},
+	async '圖卡：畫好馬上送審不用等；使用者剛換掉圖卡檔案仍然要等'() {
+		const realNow = () => new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 19);
+		putCards();
+		await exec(realNow(), GENV);
+		assert.equal(st('A').review.version, 1);
+		assert.equal(Object.keys(st('A').review.copy).filter((name) => name.endsWith('.jpg')).length, 4);
+		fs.writeFileSync(`${base}/A/圖卡-1.jpg`, jpg(9, 1080, 1080));
+		await exec(realNow(), GENV);
+		assert.equal(st('A').review.version, 1);
 	},
 	async '圖卡：使用者照片優先，新增照片後忽略舊圖卡'() {
 		putCards(undefined, 1);
@@ -965,9 +1009,12 @@ const tests = {
 		assert.equal(s.cards.items[0].title, '新標');
 		assert.equal(s.cards.items[1].body, '第一行\n第二行');
 		await dexec(MON, GENV, { draw: 'missing' });
-		await dexec(MON, GENV);
 		assert.equal(st('A').review.version, 1);
+		// 畫好的同一次就建立新版，仍要重新按 ✅
 		await dexec(MON, GENV);
+		assert.equal(st('A').review.version, 2);
+		assert.equal(st('A').review.approved, null);
+		assert.equal(st('A').review.cardVersion, 2);
 		await dsync(MON, GENV);
 		assert.equal(st('A').review.version, 2);
 		assert.equal(st('A').review.draft, s.review.draft);

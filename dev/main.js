@@ -288,10 +288,21 @@ function writeFileSafely(file, content) {
 	fs.renameSync(`${file}.tmp`, file);
 }
 
-function saveStatus(post) {
+// 資料夾最後一次「不是程式存 status.json 造成」的變動時間
+// 存 status.json 也會更新資料夾的修改時間：兩者幾乎同時，就改用存檔前記下的 touched
+function folderTouched(post) {
+	const time = fs.statSync(post.dir).mtimeMs;
+	const file = path.join(post.dir, 'status.json');
+	const isOwnSave = Number.isFinite(post.status.touched) && fs.existsSync(file) && Math.abs(time - fs.statSync(file).mtimeMs) < 2000;
+	return isOwnSave ? post.status.touched : time;
+}
+
+// touched：程式剛在資料夾裡放了自己產生的檔案時，傳入放檔案之前的變動時間（具名參數，避免 forEach 誤傳編號）
+function saveStatus(post, { touched } = {}) {
 	if (config.dryRun) {
 		return;
 	}
+	post.status.touched = touched === undefined ? folderTouched(post) : touched;
 	writeFileSafely(path.join(post.dir, 'status.json'), JSON.stringify(post.status, null, '\t'));
 }
 
@@ -804,9 +815,13 @@ function isSettling(post, now) {
 	const ai = post.status.ai;
 	const isAiJustWritten = isValidAi(ai) && ai.draft && Number.isFinite(ai.writtenAt) && Math.abs(now - ai.writtenAt) < STABLE_TIME;
 	const skipped = isAiJustWritten ? [post.dir, path.join(post.dir, ai.draft)] : [];
+	const timeOf = (target) => (target === post.dir ? folderTouched(post) : fs.statSync(target).mtimeMs);
+	// 程式畫好的圖卡不用等；畫好存檔之後又被換過的照樣等
+	const saved = post.useCards && cardsReady(post) ? fs.statSync(path.join(post.dir, 'status.json')).mtimeMs : 0;
 	const targets = [post.dir, ...sourceFiles(post).map((file) => path.join(post.dir, file))]
-		.filter((target) => !skipped.includes(target));
-	return targets.some((target) => Math.abs(now - fs.statSync(target).mtimeMs) < STABLE_TIME);
+		.filter((target) => !skipped.includes(target))
+		.filter((target) => !(saved && CARD_FILE.test(path.basename(target)) && timeOf(target) <= saved));
+	return targets.some((target) => Math.abs(now - timeOf(target)) < STABLE_TIME);
 }
 
 function inspect(post, now) {
@@ -1109,10 +1124,11 @@ function savePlan(post) {
 		return;
 	}
 	try {
+		const touched = folderTouched(post);
 		if (post.result) {
 			writeCopy(post);
 		}
-		saveStatus(post);
+		saveStatus(post, { touched });
 	} catch (error) {
 		try {
 			removeCopy(post.newCopy || '');
@@ -1727,8 +1743,9 @@ async function run(config, now) {
 }
 
 // 轉檔後重新讀取素材和狀態，避免沿用轉檔前的舊資料
-function runSubmit(config, now, convert, profiles) {
+function runSubmit(config, now, convert, profiles, drawn) {
 	const { converted, notes } = collectConverted(convert, profiles, now);
+	drawn.forEach((result, dir) => converted.set(dir, result)); // 剛畫好的圖卡不用轉檔，直接送審
 	const posts = listPosts(ROOT);
 	const donePosts = listPosts(DONE_DIR);
 	markDuplicates(posts, donePosts);
@@ -1976,8 +1993,8 @@ try {
 	const profiles = new Map($input.all()
 		.filter(({ json }) => json.output && json.profile)
 		.map(({ json }) => [json.output, Buffer.from(json.profile, 'base64')]));
-	finishCards(previous.cards);
-	const result = runSubmit(config, now, previous.convert, profiles);
+	const drawn = finishCards(previous.cards);
+	const result = runSubmit(config, now, previous.convert, profiles, drawn);
 	const rows = buildOverview(result, now);
 	const snapshot = JSON.stringify(rows);
 	const isSame = fs.existsSync(OVERVIEW_FILE) && fs.existsSync(CACHE_FILE) && readText(CACHE_FILE) === snapshot;

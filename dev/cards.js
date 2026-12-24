@@ -190,7 +190,7 @@ function editCards(post, content) {
 	Object.assign(cards, { items, version: cards.version + 1, fails: 0, error: '' });
 	post.unchanged = false;
 	holdPost(post);
-	return '已撤銷通過，等待畫圖卡。請等新版送審後再按 ✅。';
+	return '圖卡文字已更新，之前的通過已失效。下次檢查（每小時 30 分）會重畫，再過約 5 分鐘貼出新版，請在新版按 ✅。';
 }
 
 function reportCardError(post) {
@@ -258,8 +258,10 @@ function prepareCards(posts, now) {
 }
 
 // 「完成送審」持有鎖時重讀。最後一次原子寫入 status.json 才讓整組生效
+// 回傳這次畫好的圖卡（格式和 collectConverted 相同），同一次就能送審，不用等下一次檢查
 function finishCards(batch) {
-	if (!batch || config.dryRun) return;
+	const drawn = new Map();
+	if (!batch || config.dryRun) return drawn;
 	const posts = listPosts(ROOT);
 	markDuplicates(posts, listPosts(DONE_DIR));
 	for (const job of batch.jobs) {
@@ -268,6 +270,7 @@ function finishCards(batch) {
 		const cards = post.status.cards;
 		if (!cards || cards.version !== job.version || cards.note !== job.note || post.noteHash !== job.note
 			|| cards.fails !== job.attempt || cards.drawn === cards.version) continue;
+		const touched = folderTouched(post);
 		try {
 			const files = cards.items.map((item, i) => {
 				const file = path.join(batch.dir, `${job.start + i}.jpg`);
@@ -287,6 +290,21 @@ function finishCards(batch) {
 			cards.error = error.message;
 			reportCardError(post);
 		}
-		saveStatus(post);
+		saveStatus(post, { touched });
+		if (cards.drawn !== cards.version) continue;
+		const ready = listPosts(ROOT).find((item) => item.name === post.name);
+		if (!ready || !ready.useCards || !cardsReady(ready)) continue;
+		const contents = new Map(sourceFiles(ready).map((name) => [name, fs.readFileSync(path.join(ready.dir, name))]));
+		const photos = ready.photos.map((name) => finishPhoto(contents.get(name)));
+		// 不合格的交給下一次檢查照一般照片轉檔
+		if (photos.every(Boolean)) {
+			drawn.set(ready.dir, {
+				key: convertKey(ready),
+				source: Object.fromEntries([...contents].map(([name, content]) => [name, sha256(content)])),
+				cardVersion: cards.version,
+				photos: photos.map(({ content }) => content),
+			});
+		}
 	}
+	return drawn;
 }
