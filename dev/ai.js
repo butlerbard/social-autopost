@@ -273,6 +273,11 @@ function firstDraftPrompt(post, now, feedback, content) {
 		'- date：活動日期 YYYY-MM-DD；time：開始時間 HH:MM（24 小時制）',
 		'- place：地點；signup：報名方式（網址或說明）',
 		'- deadline：最晚發布時間 YYYY-MM-DD HH:MM（報名截止或活動開始的時間）',
+		...(post.useCards ? [
+			'- cover：圖卡封面短標題，10 字內',
+			'- headings：依序為每個重點各寫一個 10 字內小標，回傳字串陣列',
+			'- question：30 字內的一句互動問題',
+		] : []),
 		'- opening：開頭一句話，吸引人往下看',
 		'- body：內容 2～4 句；closing：結尾一句，例如邀請或互動問題',
 		'- hashtags：從這些挑 1～5 個和內容有關的：' + OPTIONAL_TAGS.join(' '),
@@ -352,6 +357,9 @@ async function writeFirstDraft(post, now) {
 			// 程式寫的草稿不用等 5 分鐘：記下寫的時間，isSettling 在 5 分鐘內不看資料夾和草稿的修改時間
 			// （不改回檔案時間：Docker 掛載的 Windows 資料夾不允許改資料夾時間，會出現 EPERM）
 			post.status.ai = { note: noteHash, draft: name, fields, guessed, rewrites: 0, writtenAt: now };
+			if (post.useCards) {
+				post.status.cards = newCards(post, result);
+			}
 			saveStatus(post);
 			return `「${post.name}」AI 已寫好文案（${name}）`;
 		}
@@ -373,7 +381,7 @@ function isNoteSettling(post, now) {
 async function writeFirstDrafts(posts, now) {
 	const notes = [];
 	const targets = posts
-		.filter((post) => post.needsAi && !post.problem && !post.materialProblem && post.photos.length && !isNoteSettling(post, now) && !isAbandoned(post))
+		.filter((post) => post.needsAi && !post.problem && !post.materialProblem && (post.photos.length || post.useCards) && !isNoteSettling(post, now) && !isAbandoned(post))
 		.sort((a, b) => (a.tag.kind === b.tag.kind ? 0 : a.tag.kind === 'fixed' ? -1 : 1));
 	for (const post of targets) {
 		if (!canCallAi(now)) {

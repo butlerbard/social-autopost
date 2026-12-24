@@ -448,7 +448,7 @@ function changeDecision(post, chosen, state, now) {
 	// 讀不到回覆而暫停的：暫停後第一次讀到的圖示只當基準，之後 ✅ ⏭️ ❌ 有變化才解除
 	let isHoldChanged = false;
 	// 還在等 AI 重寫的，圖示怎麼變都不解除暫停
-	const isWaitingRewrite = hasPendingRewrite(post);
+	const isWaitingRewrite = hasPendingRewrite(post) || !sameCards(post);
 	if (discord.hold) {
 		if (typeof discord.holdBase !== 'string') {
 			discord.holdBase = decisive.join('');
@@ -626,6 +626,7 @@ function reviseCaption(post, text, now) {
 	delete source[post.draft];
 	source[name] = sha256(content);
 	const review = { version: old.version + 1, approved: null, submittedAt: formatTime(now), source, draft: name, copy: {} };
+	if (old.cardVersion) review.cardVersion = old.cardVersion;
 	while (fs.existsSync(path.join(post.dir, `${COPY_PREFIX}${review.version}`))) {
 		review.version += 1;
 	}
@@ -773,6 +774,10 @@ function handleThreadMessage(message, threadId, group, context) {
 			? '這則是對舊版送審訊息的回應，沒有處理。請看最新的送審訊息後重新輸入。'
 			: '新版的送審訊息還沒貼出，這則沒有處理。請等新的送審訊息出現後再輸入。');
 	} else {
+		if (/^\s*圖卡/.test(content)) {
+			reply(editCards(post, content));
+			return;
+		}
 		const full = /^\s*全文\s*[：:]/.exec(content);
 		if (!full) {
 			reply(requestRewrite(post, 'opinion', content.trim().slice(0, 1000)));
@@ -1007,7 +1012,8 @@ function buildReview(post, copy, marker) {
 		...describeGuessed(post),
 		...(post.expiresAt < Infinity ? [`最晚發布：${formatTime(post.expiresAt)}`] : []),
 		`照片：${photos.length} 張${files.length < photos.length ? `（檔案太大，只附前 ${files.length} 張，其餘請到資料夾查看）` : ''}`,
-		'⚠️ **通過表示照片已取得公開同意**',
+		...(post.status.evergreen ? ['常青補位'] : []),
+		post.useCards ? '⚠️ **請對照出處確認內容**' : '⚠️ **通過表示照片已取得公開同意**',
 		'',
 		...(config.ai.on && MAX_REWRITES > 0
 			? ['✅ 通過　⏭️ 這次不發　❌ 放棄貼文　🔄 請 AI 換一種寫法', `要改文案：在這則論壇貼文裡輸入修改意見，AI 會重寫（最多 ${MAX_REWRITES} 次）；或輸入「全文：」，再貼上完整文案`]
@@ -1019,9 +1025,17 @@ function buildReview(post, copy, marker) {
 	];
 	const caption = copy.get('text.txt').toString('utf8').replace(/^\uFEFF/, '').trim();
 	const embeds = [{ title: 'FB 和 IG 文案（兩邊相同）', description: caption.slice(0, 4000) }];
+	if (post.status.evergreen) {
+		embeds.push({ title: '常青補位出處', description: post.sources.join('\n') || 'note.txt 未列出出處' });
+	}
+	if (post.useCards) {
+		const description = post.status.cards.items.map(({ title, body }, i) => `圖卡${i + 1}標題：${title}\n圖卡${i + 1}內文：${body}`).join('\n\n');
+		embeds.push({ title: '修改圖卡請照下列格式留言，可一次改多項', description });
+	}
 	const note = copy.has('note.txt') ? noteForReview(copy.get('note.txt')) : '';
 	if (note) {
-		embeds.push({ title: '原始重點（note.txt）', description: note.slice(0, 1500) });
+		const room = post.status.evergreen ? 5950 - embeds.reduce((sum, e) => sum + e.title.length + e.description.length, 0) : 1500;
+		if (room > 0) embeds.push({ title: '原始重點（note.txt）', description: note.slice(0, Math.min(room, 1500)) });
 	}
 	return {
 		json: {

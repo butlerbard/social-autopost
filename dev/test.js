@@ -78,6 +78,8 @@ async function runNode(node, env, extra) {
 						onceBeforePublish = null;
 						change();
 					}
+					if (k === 'existsSync' && a[0].startsWith('/home/node/.fonts/')) return !extra.noFonts;
+					if (extra.failRename && k === 'renameSync' && a[1].endsWith('/圖卡-2.jpg')) throw new Error('模擬換檔中斷');
 					return rfs[k](...a.map(map));
 				},
 		},
@@ -118,7 +120,16 @@ async function exec(time, env = {}, node = '', extra = {}) {
 	const refs = { $: (name) => (assert.equal(name, '檢查並發布'), { first: () => first[0] }) };
 	const input = (items) => ({ ...extra, ...refs, $input: { first: () => items[0], all: () => items } });
 	let items = first;
-	if (first[0].json.convert) items = await fakeConvert(await runNode('列出照片', env, input(first)), env, input);
+	if (first[0].json.cards) {
+		items = await runNode('列出圖卡', env, input(first));
+		items.forEach(({ json }, i) => {
+			if (i === 1 && extra.draw === 'missing') return;
+			const data = jpg(i + 1, extra.draw === 'size' ? 800 : 1080, 1080);
+			fs.writeFileSync(map(json.output), extra.draw === 'broken' ? data.subarray(0, -2) : data);
+		});
+		if (extra.afterDraw) extra.afterDraw();
+	}
+	if (first[0].json.convert) items = await fakeConvert(await runNode('列出照片', env, input(items)), env, input);
 	const out = await runNode('完成送審', env, input(items));
 	// 檔案時間改回過去，避免真實時鐘影響「5 分鐘沒有變動」的判斷
 	for (const d of fs.readdirSync(base)) settle(d);
@@ -474,7 +485,253 @@ function writeSettings(text) {
 const NOTE_FULL = '# 說明不要傳\n類型：宣傳\n主題：生態導覽\n日期和時間：2027-01-16 09:00\n地點：桐林社區\n重點：認識北溝溪的螢火蟲\n報名方式：https://forms.gle/x\n最晚發布時間：2027-01-14 18:00';
 const draftOf = (name, n = 1) => fs.readFileSync(`${base}/${name}/draft-v${n}.txt`, 'utf8');
 const caption = (m) => m.embeds[0].description;
+const cardTime = '2026-12-21T08:30:00';
+const cardNote = (points) => '# 常青主題：歷史\n# 出處：https://example.gov.tw/page\n類型：知識\n主題：北溝故事\n' + points.map((point) => '重點：' + point).join('\n');
+function putCards(points = ['第一句。', '第二句。'], photos = 0) {
+	const status = { evergreen: { slot: '2026-12-21', theme: '歷史', topic: '歷史-北溝故事' }, fb: { state: 'pending' }, ig: { state: 'pending' } };
+	put('A', { text: null, photos, files: { 'note.txt': cardNote(points), 'status.json': JSON.stringify(status) } });
+}
+async function cardReview() {
+	putCards();
+	await dexec(cardTime, GENV);
+	await submitted('2026-12-21T09:30:00', GENV);
+	return review('A');
+}
+
 const tests = {
+	async '圖卡：接線、固定操作和字型'() {
+		const next = (name, i = 0) => WF.connections[name].main[i][0].node;
+		assert.equal(next('檢查並發布'), '有圖卡要畫？');
+		assert.equal(next('有圖卡要畫？', 1), '有照片要轉檔？');
+		let name = '有圖卡要畫？';
+		for (const target of ['列出圖卡', '畫圖卡', '暫存圖卡', '有照片要轉檔？']) {
+			assert.equal(WF.nodes.find((node) => node.name === name).onError, 'continueRegularOutput');
+			assert.equal(next(name), target);
+			name = target;
+		}
+		const draw = WF.nodes.find((node) => node.name === '畫圖卡');
+		assert.equal(draw.typeVersion, 2);
+		const ops = draw.parameters.operations.operations;
+		assert.equal(ops[0].operation, 'create');
+		assert.equal(ops[0].width, 1080);
+		assert(ops.some((op) => op.color === '#f2d9a6'));
+		for (const op of ops.filter((op) => op.operation === 'text')) {
+			assert.match(op.font, /^\/home\/node\/\.fonts\/NotoSansTC-(Regular|Bold)\.otf$/);
+			assert(op.positionX >= 90 && op.positionY && op.lineLength > 1000);
+		}
+	},
+	async '圖卡：兩個重點、同批照片、主題色、出處和送審副本'() {
+		put('_常青內容', { text: null, photos: 0, files: { '題材設定.txt': '限定網站：gov.tw\n主題：歷史\n顏色：#7a4b2a\n關鍵字：北溝' } });
+		put('B');
+		gm.rule = () => ({ ...DRAFT_OK, cover: '封面', headings: ['甲', '乙'], question: '你知道嗎？' });
+		const m = await cardReview();
+		assert.equal(gm.calls.length, 1);
+		for (const key of ['cover', 'headings', 'question']) assert(gm.calls[0].prompt.includes(key));
+		const { cards, review: r } = st('A');
+		assert.equal(cards.color, '#7a4b2a');
+		assert.deepEqual(cards.items.map((item) => item.title), ['封面', '甲', '乙', '你知道嗎？']);
+		assert.equal(cards.items[3].body, 'example.gov.tw');
+		assert.equal(cards.drawn, cards.version);
+		assert(r.source['圖卡-1.jpg'] && r.copy['04.jpg']);
+		assert(m.content.length <= 2000 && m.content.includes('常青補位') && m.content.includes('請對照出處確認內容'));
+		assert(!m.content.includes('照片已取得公開同意'));
+		assert.match(JSON.stringify(m.embeds), /https:\/\/example.gov.tw\/page/);
+		assert.match(JSON.stringify(m.embeds), /圖卡2內文：第一句。/);
+		assert.match(review('B').content, /照片已取得公開同意/);
+		assert(!review('B').content.includes('常青補位'));
+	},
+	async '圖卡：三、四、五個重點、備用文字、改 note 重新寫和畫'() {
+		const points = ['第一', '第二', '第三'];
+		putCards(points);
+		gm.rule = () => ({ ...DRAFT_OK, cover: '字'.repeat(11), headings: [null], question: '字'.repeat(31) });
+		for (let i = 3; i <= 5; i++) {
+			edit('A', 'note.txt', cardNote(points));
+			await exec(cardTime, GENV);
+			const cards = st('A').cards;
+			assert.equal(cards.color, '#2f5d50');
+			assert.equal(cards.items.length, 5);
+			assert.equal(cards.items[0].title, '北溝故事');
+			assert.equal(cards.items[1].title, '重點 1');
+			assert.equal(cards.items[4].kind, i === 3 ? 'end' : 'point');
+			assert.equal(cards.items[4].body, i === 3 ? 'example.gov.tw' : '第4');
+			assert.equal(cards.drawn, i - 2);
+			points.push('第' + (i + 1));
+		}
+		assert.equal(gm.calls.length, 3);
+	},
+	async '圖卡：放不下的長句不截斷，失敗三次停止並通知'() {
+		putCards(['字'.repeat(400), '短句']);
+		for (let i = 0; i < 4; i++) {
+			const out = await dexec(cardTime, GENV);
+			assert.match(row(out, 'A').說明, /放不下/);
+		}
+		await dsync(cardTime);
+		assert.equal(st('A').cards.fails, 3);
+		assert.equal(said(/畫圖卡失敗 3 次/), 1);
+		assert(!st('A').review);
+	},
+	async '圖卡：300 字的重點（題材的上限）完整放得下'() {
+		putCards(['字'.repeat(300), '短句']);
+		const image = (await exec(cardTime, GENV, '檢查並發布'))[0].json.cards.images[1];
+		assert.equal(image.rows.map((r) => r.text).join(''), '字'.repeat(300));
+		assert(image.rows.every((r) => r.y >= 430 && r.y <= 870));
+	},
+	async '圖卡：英文數字不拆、標點不在行首、長文縮小'() {
+		const body = '內文'.repeat(36) + 'WWW，北溝12345678。'.repeat(6);
+		putCards([body, '第二']);
+		const first = await exec(cardTime, GENV, '檢查並發布');
+		const image = first[0].json.cards.images[1];
+		assert(image.bodySize < 52);
+		assert(image.rows.every((r) => r.y >= 430 && r.y <= 870));
+		const lines = image.rows.map((r) => r.text);
+		assert.equal(lines.join(''), body);
+		assert(!lines.some((line) => /^[，。]/.test(line)));
+		assert.equal(lines.join('|').match(/WWW，/g).length, 6);
+		assert.equal(lines.join('|').match(/12345678。/g).length, 6);
+	},
+	async '圖卡：缺字型只提醒一次，不計次數'() {
+		putCards();
+		for (let i = 0; i < 2; i++) await dexec(cardTime, GENV, { noFonts: true });
+		await dsync(cardTime);
+		assert.equal(st('A').cards.fails, 0);
+		assert.equal(said(/docker compose up -d --force-recreate/), 1);
+		await exec(cardTime, GENV);
+		assert.equal(st('A').cards.drawn, 1);
+	},
+	async '圖卡：畫圖中斷、缺張、尺寸錯，未通過整組不生效'() {
+		putCards();
+		await exec(cardTime, GENV, '檢查並發布');
+		for (const mode of ['missing', 'size']) await exec(cardTime, GENV, '', { draw: mode });
+		assert.equal(st('A').cards.fails, 3);
+		assert.match(st('A').cards.error, /尺寸/);
+		assert(!fs.existsSync(base + '/A/圖卡-1.jpg'));
+		await exec(cardTime, GENV);
+		assert(!st('A').review);
+	},
+	async '圖卡：破損 JPG、畫圖時改版、重試成功'() {
+		putCards();
+		await exec(cardTime, GENV, '', { draw: 'broken' });
+		assert.match(st('A').cards.error, /JPG/);
+		await exec(cardTime, GENV, '', { afterDraw: () => setStatus('A', (s) => s.cards.version++) });
+		assert.equal(st('A').cards.drawn, 0);
+		await exec(cardTime, GENV);
+		assert.equal(st('A').cards.drawn, 2);
+		assert(!st('A').review);
+	},
+	async '圖卡：使用者照片優先，新增照片後忽略舊圖卡'() {
+		putCards(undefined, 1);
+		await submitted(cardTime, GENV);
+		assert(!st('A').cards);
+		assert.doesNotMatch(gm.calls[0].prompt, /headings/);
+		assert.match(review('A').content, /照片已取得公開同意/);
+		fs.unlinkSync(base + '/A/1.jpg');
+		await exec(cardTime, GENV);
+		assert.equal(st('A').cards.drawn, 1);
+		edit('A', '照片.jpg', jpg(8));
+		await exec(cardTime, GENV);
+		assert.deepEqual(Object.keys(st('A').review.source).filter((f) => f.endsWith('.jpg')), ['照片.jpg']);
+	},
+	async '圖卡：修改撤銷通過，多行指令、同圖重畫也要新版本，舊回覆無效'() {
+		const m = await cardReview();
+		react(m, '✅');
+		await dsync('2026-12-21T10:00:00', GENV);
+		assert.equal(st('A').review.approved, 1);
+		say('圖卡１標題：新標\n圖卡2內文:第一行\n第二行', m);
+		await dsync('2026-12-21T10:10:00', GENV);
+		const s = st('A');
+		assert.equal(s.review.approved, null);
+		assert(s.discord.hold);
+		assert.equal(s.cards.items[0].title, '新標');
+		assert.equal(s.cards.items[1].body, '第一行\n第二行');
+		await dexec(MON, GENV, { draw: 'missing' });
+		await dexec(MON, GENV);
+		assert.equal(st('A').review.version, 1);
+		await dexec(MON, GENV);
+		await dsync(MON, GENV);
+		assert.equal(st('A').review.version, 2);
+		assert.equal(st('A').review.draft, s.review.draft);
+		sayReply('圖卡1標題：舊版', m);
+		await dsync(MON, GENV);
+		assert.equal(st('A').cards.items[0].title, '新標');
+		assert.equal(calls.length, 0);
+		assert.equal(gm.calls.length, 1);
+	},
+	async '圖卡：任何一項錯誤整則暫停，不交給 AI'() {
+		const m = await cardReview();
+		for (const bad of ['圖卡9內文：不存在', '圖卡1內文：', '圖卡1標題：' + '字'.repeat(100), '圖卡改一下']) {
+			say('圖卡1標題：新標\n' + bad, m);
+			await dsync(MON, GENV);
+			assert.equal(st('A').cards.version, 1);
+			assert(st('A').discord.hold);
+		}
+		assert.equal(gm.calls.length, 1);
+	},
+	async '圖卡：一般貼文收到圖卡指令要說明並暫停'() {
+		put('A');
+		await submitted(cardTime, GENV);
+		say('圖卡改一下', review('A'));
+		await dsync(MON, GENV);
+		assert(st('A').discord.hold);
+		assert(said(/沒有可修改的圖卡/));
+		assert.equal(gm.calls.length, 0);
+	},
+	async '圖卡：重畫換檔途中失敗，舊版不能發布，改 note 會清掉手改文字'() {
+		const m = await cardReview();
+		say('圖卡1標題：手改', m);
+		await dsync('2026-12-21T10:00:00', GENV);
+		const out = await dexec('2026-12-21T10:30:00', GENV, { failRename: true });
+		assert.match(row(out, 'A').說明, /換檔中斷/);
+		assert.equal(st('A').cards.drawn, 0);
+		approve('A');
+		await exec(MON, GENV, '', { failRename: true });
+		assert.equal(calls.length, 0);
+		assert.equal(st('A').review.version, 1);
+		edit('A', 'note.txt', cardNote(['新重點', '另一個重點', '再一個']));
+		await dexec(MON, GENV);
+		assert.equal(st('A').cards.items[0].title, '北溝故事');
+		assert.equal(st('A').cards.items[1].body, '新重點');
+		assert.equal(gm.calls.length, 2);
+	},
+	async '圖卡：🔄 和意見只改文案，放棄後不接受圖卡指令'() {
+		const m = await cardReview();
+		const original = st('A').cards;
+		react(m, '🔄');
+		await dsync('2026-12-21T09:37:00', GENV);
+		assert.equal(st('A').review.version, 2);
+		say('再活潑一點', review('A'));
+		await dsync('2026-12-21T09:42:00', GENV);
+		assert.equal(st('A').review.version, 3);
+		assert.equal(st('A').review.cardVersion, original.drawn);
+		react(review('A'), '❌');
+		await dsync('2026-12-21T09:47:00', GENV);
+		say('圖卡1內文：放棄', review('A'));
+		await dsync('2026-12-21T09:52:00', GENV);
+		assert.deepEqual(st('A').cards, original);
+		assert.equal(st('A').discord.decision, 'reject');
+	},
+	async '圖卡：只有新版本人通過才發布，已發布不再改'() {
+		const m = await cardReview();
+		say('圖卡2標題：新重點', m);
+		await dexec('2026-12-21T10:30:00', GENV);
+		await submitted('2026-12-21T11:30:00', GENV);
+		assert.equal(st('A').review.version, 2);
+		react(review('A'), '✅');
+		await dexec(MON, GENV);
+		assert(isDone('A'));
+		say('圖卡1標題：已發布', review('A'));
+		await dsync('2026-12-21T12:42:00', GENV);
+		assert.equal(st('A', true).cards.version, 2);
+	},
+	async '圖卡：拒絕錯誤的補位和圖卡狀態'() {
+		putCards();
+		await exec(cardTime, GENV);
+		const original = st('A');
+		for (const change of [(s) => s.evergreen.slot = '2026-02-31', (s) => s.cards.items[0].kind = 'point', (s) => s.cards.drawn = 9, (s) => s.cards.error = 1]) {
+			edit('A', 'status.json', JSON.stringify(original));
+			setStatus('A', change);
+			assert.match(row(await exec(cardTime, GENV), 'A').說明, /status.json/);
+		}
+	},
 	// ---------- 審核關卡 ----------
 	async '沒有通過審核一律不發布'() {
 		put('A');

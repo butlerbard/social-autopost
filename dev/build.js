@@ -14,7 +14,7 @@ const node = (id, name, type, typeVersion, position, parameters, extra = {}) => 
 });
 const codeNode = (id, name, position, jsCode, extra) =>
 	node(id, name, 'code', 2, position, { mode: 'runOnceForAllItems', language: 'javaScript', jsCode }, extra);
-// main.js 用在三個節點，只有 STEP 不同；discord.js、ai.js、evergreen.js 放在「開始執行」之前，裡面的常數才能使用
+// main.js 用在三個節點，只有 STEP 不同；其他模組放在「開始執行」之前，裡面的常數才能使用
 const mainCode = (step) => {
 	const marker = "const STEP = 'publish';";
 	const start = '// ---------- 開始執行 ----------';
@@ -22,13 +22,31 @@ const mainCode = (step) => {
 	if (source.split(marker).length !== 2 || source.split(start).length !== 2) {
 		throw new Error('main.js 找不到 STEP 設定或「開始執行」');
 	}
-	return `${source.replace(marker, `const STEP = '${step}';`).replace(start, () => `${code('discord.js')}\n\n${code('ai.js')}\n\n${code('evergreen.js')}\n\n${start}`)}\n\n${code('jpeg.js')}`;
+	return `${source.replace(marker, `const STEP = '${step}';`).replace(start, () => `${code('discord.js')}\n\n${code('ai.js')}\n\n${code('evergreen.js')}\n\n${code('cards.js')}\n\n${start}`)}\n\n${code('jpeg.js')}`;
 };
 // 在 n8n 畫面上，方塊下方顯示的說明（點開方塊的 Settings → Notes 也看得到）
 const note = (text) => ({ notes: text, notesInFlow: true });
 // 轉檔的任何一步出錯都要繼續走到「完成送審」，由它判斷哪一篇失敗
 const keepGoing = { onError: 'continueRegularOutput', alwaysOutputData: true };
 const main = (name) => ({ main: [[{ node: name, type: 'main', index: 0 }]] });
+// 固定的操作清單，每張只代入文字、座標、字級和底色
+const cardText = (text, fontSize, positionX, positionY, weight = 'Regular') => ({
+	operation: 'text', text, fontSize, positionX, positionY, lineLength: 10000,
+	font: `/home/node/.fonts/NotoSansTC-${weight}.otf`, fontColor: '#ffffff', horizontalAlignment: 'west', verticalAlignment: 'north', // 預設是靠右靠下
+});
+const stripe = (startPositionX, startPositionY, endPositionX, endPositionY) => ({
+	operation: 'draw', primitive: 'rectangle', color: '#f2d9a6', cornerRadius: 0, startPositionX, startPositionY, endPositionX, endPositionY,
+});
+const cardOperations = [
+	{ operation: 'create', width: 1080, height: 1080, backgroundColor: '={{ $json.color }}' },
+	stripe(90, 85, 97, 995),
+	stripe(130, 924, 985, 926),
+	cardText('={{ $json.label }}', '={{ $json.labelSize }}', 130, 124, 'Bold'),
+	{ ...cardText('={{ $json.page }}', 30, 95, 124), horizontalAlignment: 'east' },
+	cardText('={{ $json.title }}', '={{ $json.titleSize }}', 130, '={{ $json.titleY }}', 'Bold'),
+	...Array.from({ length: 11 }, (_, i) => cardText(`={{ $json.rows[${i}].text }}`, '={{ $json.bodySize }}', 130, `={{ $json.rows[${i}].y }}`)),
+	cardText('北溝復麗｜朝陽科技大學 USR', 28, 130, 988),
+];
 const wf = {
 	name: '社群自動發文',
 	nodes: [
@@ -43,12 +61,31 @@ const wf = {
 		}),
 		codeNode('d1', '讀取 Discord 回應', [260, 700], mainCode('discord'), note('讀取 ✅ ⏭️ ❌ 🔄 和留言、請 AI 重寫、貼出送審訊息和通知。不發布。程式原始碼：dev/main.js、discord.js、ai.js')),
 		codeNode('b1', '檢查並發布', [260, 200], mainCode('publish'), note('檢查素材、排日期、請 AI 寫初稿、發布已通過且到期的貼文，再列出要轉檔的照片。設定看 .env，原始碼：dev/main.js')),
+		node('g1', '有圖卡要畫？', 'if', 2.2, [520, 200], {
+			conditions: {
+				options: { caseSensitive: true, leftValue: '', typeValidation: 'strict', version: 2 },
+				conditions: [{
+					id: 'g1a', leftValue: '={{ Boolean($json.cards) }}', rightValue: '',
+					operator: { type: 'boolean', operation: 'true', singleValue: true },
+				}],
+				combinator: 'and',
+			},
+			options: {},
+		}, keepGoing),
+		codeNode('g2', '列出圖卡', [780, 0], "return $('檢查並發布').first().json.cards.images.map((json) => ({ json }));", keepGoing),
+		node('g3', '畫圖卡', 'editImage', 2, [1040, 0], {
+			operation: 'multiStep', dataPropertyName: 'data', operations: { operations: cardOperations },
+			options: { format: 'jpeg', quality: 94 },
+		}, keepGoing),
+		node('g4', '暫存圖卡', 'readWriteFile', 1, [1300, 0], {
+			operation: 'write', fileName: '={{ $json.output }}', dataPropertyName: 'data', options: {},
+		}, keepGoing),
 		node('c1', '有照片要轉檔？', 'if', 2.2, [520, 200], {
 			conditions: {
 				options: { caseSensitive: true, leftValue: '', typeValidation: 'strict', version: 2 },
 				conditions: [{
 					id: 'c1a',
-					leftValue: '={{ Boolean($json.convert) }}',
+					leftValue: "={{ Boolean($('檢查並發布').first().json.convert) }}",
 					rightValue: '',
 					operator: { type: 'boolean', operation: 'true', singleValue: true },
 				}],
@@ -119,7 +156,11 @@ const wf = {
 		'n8n 啟動時檢查': main('檢查並發布'),
 		手動執行: main('檢查並發布'),
 		'每 5 分鐘讀取 Discord': main('讀取 Discord 回應'),
-		檢查並發布: main('有照片要轉檔？'),
+		檢查並發布: main('有圖卡要畫？'),
+		'有圖卡要畫？': { main: [main('列出圖卡').main[0], main('有照片要轉檔？').main[0]] },
+		列出圖卡: main('畫圖卡'),
+		畫圖卡: main('暫存圖卡'),
+		暫存圖卡: main('有照片要轉檔？'),
 		'有照片要轉檔？': {
 			main: [
 				[{ node: '列出照片', type: 'main', index: 0 }],
@@ -140,6 +181,10 @@ const wf = {
 	settings: { executionOrder: 'v1', timezone: 'Asia/Taipei' },
 	active: false,
 };
+// 原本轉檔到總覽的方塊整排右移
+for (const item of wf.nodes) {
+	if (item.id.startsWith('c') || (item.id.startsWith('b') && item.id !== 'b1')) item.position[0] += 1040;
+}
 fs.writeFileSync(
 	path.join(__dirname, '../workflows/publish.json'),
 	JSON.stringify(wf, null, '\t') + '\n',

@@ -463,6 +463,9 @@ function isValidStatus(status) {
 	if (!status || typeof status !== 'object' || ![status.fb, status.ig].every((item) => item && states.includes(item.state))) {
 		return false;
 	}
+	if (!validCardStatus(status)) {
+		return false;
+	}
 	const { id, schedule, review, attempts, until, stopped } = status;
 	if (attempts !== undefined && !(Number.isInteger(attempts) && attempts >= 0)) {
 		return false;
@@ -645,6 +648,7 @@ function loadPost(name, dir) {
 	const note = post.hasNote ? readNote(noteContent.toString('utf8').replace(/^\uFEFF/, ''), isAiNote) : {};
 	let noteProblem = note.problem || '';
 	post.note = note.fields || null;
+	readCards(post, noteContent);
 	post.expiresAt = note.expiresAt || Infinity;
 	if (post.isAiPost && !noteProblem) {
 		noteProblem = applyAi(post, files, sha256(noteContent), note);
@@ -711,6 +715,9 @@ function findProblem(post) {
 	}
 	if (post.unsupported.length) {
 		return `不支援的檔案：${post.unsupported.join('、')}，照片請轉成 JPG、PNG 或 HEIC，或移出資料夾`;
+	}
+	if (cardProblem(post)) {
+		return cardProblem(post);
 	}
 	if (!post.photos.length) {
 		return '沒有照片（支援 JPG、PNG、HEIC）';
@@ -785,7 +792,7 @@ function isSameSource(post, hashes) {
 
 // 照片轉檔後和原檔不同，所以分別核對送審時記下的原檔和副本雜湊值
 function isSameAsCopy(post) {
-	return Boolean(post.status.review) && isSameSource(post, post.status.review.source) && Boolean(readCopy(post));
+	return Boolean(post.status.review) && sameCards(post) && isSameSource(post, post.status.review.source) && Boolean(readCopy(post));
 }
 
 function isSettling(post, now) {
@@ -871,7 +878,7 @@ function isAbandoned(post) {
 // 使用 Discord 時，還要有這一版在論壇的送審訊息，而且讀到的是本人的 ✅；已發出一邊的補發不受影響
 function isApproved(post) {
 	const { review, discord } = post.status;
-	if (!review || review.approved !== review.version || !post.unchanged) {
+	if (!review || review.approved !== review.version || !post.unchanged || !sameCards(post)) {
 		return false;
 	}
 	if (config.discord.state === 'off' || isStarted(post)) {
@@ -1031,7 +1038,7 @@ function submit(post, now, result) {
 	const { status } = post;
 	post.needsCopy = true;
 	// 還沒轉檔，或轉檔期間原檔又被改過：不送審，留到下次
-	if (!result || !isSameSource(post, result.source)) {
+	if (!result || (post.useCards && result.cardVersion !== status.cards.version) || !isSameSource(post, result.source)) {
 		return;
 	}
 	if (status.review && status.review.approved === status.review.version) {
@@ -1040,6 +1047,9 @@ function submit(post, now, result) {
 	post.oldCopy = status.review ? copyDirOf(post) : '';
 	status.id = status.id || `${now.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 	status.review = { version: status.review ? status.review.version + 1 : 1, approved: null, submittedAt: formatTime(now), source: result.source };
+	if (post.useCards) {
+		status.review.cardVersion = status.cards.version;
+	}
 	if (post.draft) {
 		status.review.draft = post.draft;
 	}
@@ -1186,7 +1196,7 @@ function prepareConvert(posts, now) {
 		}
 		const key = convertKey(post);
 		log[key] = { at: now, tries: triesOf(post) + 1, reason: '' };
-		result.posts.push({ dir: post.dir, name: post.name, key, source, photos });
+		result.posts.push({ dir: post.dir, name: post.name, key, source, photos, cardVersion: post.useCards ? post.status.cards.version : undefined });
 	});
 	// 先記錄再轉檔，轉檔讓 n8n 當掉時才知道是哪一篇
 	writeFileSafely(CONVERT_LOG, JSON.stringify(log));
@@ -1226,7 +1236,7 @@ function collectConverted(convert, profiles, now) {
 			log[post.key] = { at: now, tries: 0, reason };
 			notes.push(`「${post.name}」轉檔失敗：${reason}`);
 		} else {
-			converted.set(post.dir, { key: post.key, entry: log[post.key], source: post.source, photos: photos.map(({ content }) => content) });
+			converted.set(post.dir, { key: post.key, entry: log[post.key], source: post.source, cardVersion: post.cardVersion, photos: photos.map(({ content }) => content) });
 			delete log[post.key];
 			notes.push(`「${post.name}」${photos.length} 張照片轉檔成功`);
 		}
@@ -1623,6 +1633,7 @@ async function run(config, now) {
 	const posts = listPosts(ROOT);
 	const donePosts = listPosts(DONE_DIR);
 	markDuplicates(posts, donePosts);
+	const cards = prepareCards(posts, now);
 	posts.forEach((post) => inspect(post, now));
 	queueNoteNotices(posts, added, now);
 
@@ -1636,10 +1647,10 @@ async function run(config, now) {
 			return { notes, convert: null, ...extra };
 		}
 		try {
-			return { notes, convert: prepareConvert(posts, now), ...extra };
+			return { notes, cards, convert: prepareConvert(posts, now), ...extra };
 		} catch (error) {
 			notes.push(`無法準備轉檔：${error.message}`);
-			return { notes, convert: null, ...extra };
+			return { notes, cards, convert: null, ...extra };
 		}
 	};
 
@@ -1927,19 +1938,20 @@ if (!isLocked) {
 try {
 	const mode = config.dryRun ? '試跑' : '正式發布';
 	if (!isSubmit) {
-		const { notes, preview, convert } = await run(config, now);
+		const { notes, preview, convert, cards } = await run(config, now);
 		// 發布做完才找常青題材，出錯也不影響發布
 		try {
 			notes.push(...await refillEvergreen(now));
 		} catch (error) {
 			notes.push(`找常青題材時出錯：${error.message}`);
 		}
-		return [{ json: { 模式: mode, 結果: notes, 預覽: preview || null, convert } }];
+		return [{ json: { 模式: mode, 結果: notes, 預覽: preview || null, convert, cards } }];
 	}
 	// 沒有照片要轉檔時，輸入的是「檢查並發布」的結果，不會有 profile
 	const profiles = new Map($input.all()
 		.filter(({ json }) => json.output && json.profile)
 		.map(({ json }) => [json.output, Buffer.from(json.profile, 'base64')]));
+	finishCards(previous.cards);
 	const result = runSubmit(config, now, previous.convert, profiles);
 	const rows = buildOverview(result, now);
 	const snapshot = JSON.stringify(rows);
@@ -1956,9 +1968,9 @@ try {
 	}];
 } finally {
 	releaseLock();
-	if (isSubmit && previous.convert) {
+	for (const batch of isSubmit ? [previous.convert, previous.cards].filter(Boolean) : []) {
 		try {
-			removeCopy(previous.convert.dir);
+			removeCopy(batch.dir);
 		} catch (error) {
 			// 刪不掉的暫存檔，一小時後的檢查會再清一次
 		}

@@ -21,6 +21,7 @@ services:
     volumes:
       - n8n_data:/home/node/.n8n
       - ./materials:/files/materials
+      - ./fonts:/home/node/.fonts:ro
 
 volumes:
   n8n_data:
