@@ -1,5 +1,7 @@
 // 用模擬的 Meta 伺服器測試 workflows/publish.json，不會連線到 Meta，也不會發文
-// 用法：node dev/test.js
+// 用法：node dev/test.js（全部）
+//       node dev/test.js 2/6（分成 6 組，只跑第 2 組；各組互不影響，可以同時執行）
+//       node dev/test.js 圖卡（只跑名稱包含「圖卡」的測試）
 const vm = require('vm'),
 	fs = require('fs'),
 	path = require('path'),
@@ -3671,7 +3673,11 @@ const tests = {
 };
 server.listen(0, '127.0.0.1', async () => {
 	let bad = 0;
-	for (const [name, t] of Object.entries(tests)) {
+	const only = process.argv[2] || '';
+	const shard = /^(\d+)\/(\d+)$/.exec(only);
+	const chosen = Object.entries(tests).filter(([name], index) => (shard ? index % Number(shard[2]) === Number(shard[1]) - 1 : name.includes(only)));
+	assert(chosen.length, `沒有符合「${only}」的測試`);
+	for (const [name, t] of chosen) {
 		base = fs.mkdtempSync(path.join(os.tmpdir(), 'social-'));
 		fs.mkdirSync(base + '/已發布');
 		calls = [];
@@ -3689,7 +3695,7 @@ server.listen(0, '127.0.0.1', async () => {
 		}
 		removeDir(base);
 	}
-	console.log(bad ? `${bad} failed` : 'all passed');
+	console.log(bad ? `${bad} failed` : 'all passed', `（${chosen.length} 項）`);
 	server.close();
 	process.exit(bad ? 1 : 0);
 });
