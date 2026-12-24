@@ -30,6 +30,10 @@ function validCardStatus({ evergreen, cards }) {
 			&& (item.kind === 'end' || cardText(item.body)));
 }
 
+function topicTheme(text) {
+	return (/^#[ \t]*常青主題[：:](.*)$/m.exec(text) || ['', ''])[1].trim();
+}
+
 function readCards(post, content) {
 	if (!post.status.evergreen) {
 		return;
@@ -41,7 +45,7 @@ function readCards(post, content) {
 		post.useCards = true;
 	}
 	const text = content ? content.toString('utf8') : '';
-	post.cardTheme = (/^#[ \t]*常青主題[：:](.*)$/m.exec(text) || ['', ''])[1].trim();
+	post.cardTheme = topicTheme(text);
 	post.series = post.cardTheme || post.status.evergreen.theme;
 	post.sources = [...text.matchAll(/^#\s*出處[：:][ \t]*(\S+)/gm)].map((m) => m[1]);
 	post.cardFields = post.note;
@@ -192,6 +196,10 @@ function reportCardError(post) {
 	}
 }
 
+function hasCardFonts() {
+	return ['Bold', 'Regular'].every((weight) => fs.existsSync(`/home/node/.fonts/NotoSansTC-${weight}.otf`));
+}
+
 function prepareCards(posts, now) {
 	if (config.dryRun) return null;
 	const dir = path.join(CONVERT_DIR, `${now}-cards${Math.random().toString(36).slice(2)}`);
@@ -210,7 +218,7 @@ function prepareCards(posts, now) {
 				reportCardError(post);
 				continue;
 			}
-			if (!['Bold', 'Regular'].every((weight) => fs.existsSync(`/home/node/.fonts/NotoSansTC-${weight}.otf`))) {
+			if (!hasCardFonts()) {
 				cards.error = CARD_FONT_NOTICE;
 				notify([{ key: 'card-fonts', text: CARD_FONT_NOTICE }]);
 				saveStatus(post);

@@ -22,7 +22,7 @@ const mainCode = (step) => {
 	if (source.split(marker).length !== 2 || source.split(start).length !== 2) {
 		throw new Error('main.js 找不到 STEP 設定或「開始執行」');
 	}
-	return `${source.replace(marker, `const STEP = '${step}';`).replace(start, () => `${code('discord.js')}\n\n${code('ai.js')}\n\n${code('evergreen.js')}\n\n${code('cards.js')}\n\n${start}`)}\n\n${code('jpeg.js')}`;
+	return `${source.replace(marker, `const STEP = '${step}';`).replace(start, () => `${code('discord.js')}\n\n${code('ai.js')}\n\n${code('evergreen.js')}\n\n${code('cards.js')}\n\n${code('fill.js')}\n\n${start}`)}\n\n${code('jpeg.js')}`;
 };
 // 在 n8n 畫面上，方塊下方顯示的說明（點開方塊的 Settings → Notes 也看得到）
 const note = (text) => ({ notes: text, notesInFlow: true });

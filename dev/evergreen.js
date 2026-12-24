@@ -158,11 +158,11 @@ function ensureSettings() {
 
 // ---------- 狀態 ----------
 // 紀錄檔壞掉時當成第一次；用過的網址和題材名稱另外從現有題材的 note.txt 補回來
-function readEvergreenState() {
-	const state = readJson(EVERGREEN_FILE, {});
+function readEvergreenState(state = readJson(EVERGREEN_FILE, {})) {
 	const valid = state && typeof state === 'object' && !Array.isArray(state) ? state : {};
 	const strings = (list) => (Array.isArray(list) ? list.filter((item) => typeof item === 'string') : []);
 	return {
+		...(valid.fill !== undefined ? { fill: valid.fill } : {}),
 		nextSearchAt: Number.isFinite(valid.nextSearchAt) ? valid.nextSearchAt : 0,
 		theme: typeof valid.theme === 'string' ? valid.theme : '',
 		cursors: valid.cursors && typeof valid.cursors === 'object' && !Array.isArray(valid.cursors) ? valid.cursors : {},
@@ -177,7 +177,7 @@ function saveEvergreenState(state) {
 }
 
 // 已有的題材：_常青內容 裡有 note.txt 的資料夾（寫到一半的 note.txt.tmp 不算）
-function listTopics() {
+function storedTopics() {
 	if (!fs.existsSync(EVERGREEN_DIR)) {
 		return [];
 	}
@@ -186,11 +186,18 @@ function listTopics() {
 		.map((entry) => entry.name);
 }
 
+function listTopics() {
+	return [
+		...storedTopics().map((name) => ({ name, dir: path.join(EVERGREEN_DIR, name) })),
+		...listPosts(ROOT).filter((post) => post.status.evergreen),
+	];
+}
+
 // 每個題材的名稱（note.txt 的「主題：」，讀不到就用資料夾名稱）和出處網址
 function readTopicNotes() {
-	return listTopics().map((name) => {
+	return listTopics().map(({ name, dir }) => {
 		try {
-			const text = readText(path.join(EVERGREEN_DIR, name, 'note.txt'));
+			const text = readText(path.join(dir, 'note.txt'));
 			const title = /^主題[：:](.*)$/m.exec(text);
 			const sources = [...text.matchAll(/^#\s*出處[：:]\s*(\S+)/gm)].map((match) => match[1]);
 			return { title: title && title[1].trim() ? title[1].trim() : name, sources };
@@ -469,7 +476,7 @@ async function refillEvergreen(now) {
 	}
 	// 改好後忘掉通知紀錄，之後再寫錯同樣的地方還會通知
 	forgetNotices('evergreen:settings:');
-	const have = listTopics().length;
+	const have = storedTopics().length;
 	if (have >= low) {
 		return notes;
 	}

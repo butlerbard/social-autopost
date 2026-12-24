@@ -491,7 +491,10 @@ function changeDecision(post, chosen, state, now) {
 
 	review.approved = approved;
 	if (decision !== before) {
-		if (decision === 'conflict') {
+		const reply = post.status.evergreen && !isStarted(post) && fillDecision(post, decision, now);
+		if (reply) {
+			replies.push(reply);
+		} else if (decision === 'conflict') {
 			replies.push(`同時有 ${decisive.join(' ')}，我不確定要怎麼做，這篇先不發布。請只留一個圖示。`);
 		} else if (decision === 'approve') {
 			replies.push(approvedText(post, now));
@@ -759,6 +762,11 @@ function handleThreadMessage(message, threadId, group, context) {
 		answer(ABANDONED_HINT);
 		return;
 	}
+	if (isCurrent && !isDone && post.status.evergreen && post.status.evergreen.released) {
+		// 讓出空檔的補位貼文：改了也排不進去，會卡在等新版送審
+		answer('這篇常青補位已讓出空檔，這次沒有處理。要修改，請先取消 ⏭️ 再按 ✅ 恢復，再重新輸入。');
+		return;
+	}
 	if (!content.trim() && !(message.attachments || []).length) {
 		if (isCurrent && !isDone) {
 			// 讀不到使用者對這篇的回覆，不能假設沒有要修改：先暫停，重新按圖示或回覆後解除
@@ -774,7 +782,8 @@ function handleThreadMessage(message, threadId, group, context) {
 			? '這則是對舊版送審訊息的回應，沒有處理。請看最新的送審訊息後重新輸入。'
 			: '新版的送審訊息還沒貼出，這則沒有處理。請等新的送審訊息出現後再輸入。');
 	} else {
-		if (/^\s*圖卡/.test(content)) {
+		// 一般貼文只攔下明確的圖卡指令，其他「圖卡…」開頭的留言照舊當成修改意見
+		if (post.useCards ? /^\s*圖卡/.test(content) : /^\s*圖卡\s*[0-9０-９]+\s*(標題|內文)\s*[：:]/.test(content)) {
 			reply(editCards(post, content));
 			return;
 		}
@@ -1152,7 +1161,7 @@ function desiredTag(post, now, isDone) {
 		|| (discord && review && discord.failedVersion === review.version)) {
 		return FORUM_TAGS.attention;
 	}
-	if (label === '已過期' || label === '已放棄' || (isCurrent && ['skip', 'reject'].includes(discord.decision))) {
+	if ((post.status.evergreen && post.status.evergreen.released) || label === '已過期' || label === '已放棄' || (isCurrent && ['skip', 'reject'].includes(discord.decision))) {
 		return FORUM_TAGS.skipped;
 	}
 	return isApproved(post) ? FORUM_TAGS.approved : FORUM_TAGS.pending;
@@ -1336,6 +1345,8 @@ async function syncDiscord(config, now, mode) {
 	const notes = [];
 	const call = makeDiscordClient(config, state, mode === 'read' ? 60 * 1000 : 180 * 1000);
 	let ok = false;
+	let unreadReactions = new Set(); // 圖示這次沒讀到的論壇貼文
+	let skippedTag;
 	let unread = new Set();
 	try {
 		state.botId = String((await call('GET', 'users/@me')).id || '');
@@ -1343,6 +1354,7 @@ async function syncDiscord(config, now, mode) {
 			throw new Error('.env 的 DISCORD_USER_ID 填成 Bot 自己的 ID，請改成你自己的使用者 ID');
 		}
 		const forum = await readForum(call, config);
+		skippedTag = forum.tags.get(FORUM_TAGS.skipped);
 		await readNoticeChannel(call, config);
 		const posts = listPosts(ROOT);
 		const donePosts = listPosts(DONE_DIR);
@@ -1359,9 +1371,12 @@ async function syncDiscord(config, now, mode) {
 		const known = new Set(posts.map(threadOf).filter(Boolean));
 		state.lastRead = Object.fromEntries(Object.entries(state.lastRead).filter(([id]) => known.has(id)));
 		const fix = [];
-		for (const post of order.filter((item) => isReviewing(item, now))) {
+		const reviewing = order.filter((item) => isReviewing(item, now));
+		unreadReactions = new Set(reviewing.map(threadOf));
+		for (const post of reviewing) {
 			try {
 				await readReactions(call, config, post, now, state, fix);
+				unreadReactions.delete(threadOf(post));
 			} catch (error) {
 				// 次數用完：剩下的維持原本的決定，發布前還會逐篇再確認
 				if (error.exhausted) {
@@ -1405,7 +1420,7 @@ async function syncDiscord(config, now, mode) {
 		// 圖示的處理結果已存在各篇的 status.json；讀取進度存不進去時，待送的回覆也送不出去，不會重複
 		notes.push(`無法寫入 materials\\.discord.json：${error.message}`);
 	}
-	return { ok, notes, unread };
+	return { ok, notes, unread, unreadReactions, call, skippedTag };
 }
 
 // 發布前最後確認：只讀不寫。這一篇仍是本人 ✅ 的同一版，而且上傳期間使用者沒有在這則論壇貼文輸入新訊息才發布

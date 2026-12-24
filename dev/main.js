@@ -210,7 +210,11 @@ function readConfig() {
 	const model = readEnv('GEMINI_MODEL');
 	config.ai = { key, model, on: Boolean(key && model) };
 	// 常青題材：有 Tavily 金鑰才自動找題材；EVERGREEN_LOW 是題材少於幾個就找，0 代表不找
-	config.evergreen = { key: readEnv('TAVILY_API_KEY'), low: readNumber('EVERGREEN_LOW', 5, 0, 50) };
+	config.evergreen = {
+		key: readEnv('TAVILY_API_KEY'),
+		low: readNumber('EVERGREEN_LOW', 5, 0, 50),
+		lead: readNumber('EVERGREEN_LEAD_DAYS', 5, 0, 14),
+	};
 	return config;
 }
 
@@ -639,7 +643,7 @@ function loadPost(name, dir) {
 		.sort((a, b) => a.localeCompare(b, 'zh-Hant', { numeric: true }));
 	post.unsupported = files.filter((file) => UNSUPPORTED.test(file) && !file.startsWith('.'));
 
-	post.tag = readTag(name);
+	post.tag = readTag(post.status.evergreen ? '' : name);
 	post.hasNote = files.includes('note.txt');
 	// 沒有 text.txt、只有 note.txt：文案由 AI 寫（已開始發布的照舊用當時的文案）
 	const isAiNote = post.hasNote && !post.hasText;
@@ -881,6 +885,9 @@ function isApproved(post) {
 	if (!review || review.approved !== review.version || !post.unchanged || !sameCards(post)) {
 		return false;
 	}
+	if (post.status.evergreen && !isStarted(post) && config.discord.state !== 'on') {
+		return false;
+	}
 	if (config.discord.state === 'off' || isStarted(post)) {
 		return true;
 	}
@@ -958,7 +965,12 @@ function classify(post, now) {
 function listSlots(now, config) {
 	const today = toDate(now);
 	const [year, month, day] = today.split('-').map(Number);
-	const end = new Date(Date.UTC(year, month + (day >= BATCH_DAY ? 1 : 0), 1)).toISOString().slice(0, 10);
+	let end = new Date(Date.UTC(year, month + (day >= BATCH_DAY ? 1 : 0), 1)).toISOString().slice(0, 10);
+	// 跨月補位前，一般貼文也要先排到同一天。
+	if (canFill()) {
+		const through = addDays(today, config.evergreen.lead + 1);
+		if (through > end) end = through;
+	}
 	const slots = [];
 	for (let monday = mondayOf(today); monday < end; monday = addDays(monday, 7)) {
 		for (const weekday of config.days) {
@@ -977,6 +989,10 @@ function plan(posts, donePosts, now, config, converted = new Map()) {
 	const active = posts.filter((post) => !post.problem && !isStarted(post) && !isStopped(post));
 
 	for (const post of active) {
+		if (post.status.evergreen) {
+			planFill(post, all, now);
+			continue;
+		}
 		const { tag, kind, date } = post.tag;
 		const { schedule } = post.status;
 		// 改了 PUBLISH_DAYS 等設定後，原本的空檔不存在了：重新排隊（已通過的不用重審）
@@ -1014,7 +1030,7 @@ function plan(posts, donePosts, now, config, converted = new Map()) {
 		if (isTaken) {
 			continue;
 		}
-		const next = usable.find((post) => post.tag.kind === 'weekly' && !post.status.schedule.week
+		const next = usable.find((post) => !post.status.evergreen && post.tag.kind === 'weekly' && !post.status.schedule.week
 			&& !(post.status.schedule.skip && slot.week <= post.status.schedule.skip)
 			&& post.expiresAt >= toTime(slot.date, config.minutes));
 		if (next) {
@@ -1538,6 +1554,7 @@ function postpone(posts, now, config) {
 	const tomorrow = addDays(toDate(now), 1);
 	for (const post of posts) {
 		const { schedule } = post.status;
+		if (post.status.evergreen && (!liveSlot(post, now) || schedule.week !== post.status.evergreen.slot)) continue;
 		if (schedule.kind === 'weekly' && tomorrow >= slotEnd(schedule.week)) {
 			continue;
 		}
@@ -1620,6 +1637,14 @@ async function run(config, now) {
 		unread = discord.unread;
 		notes.push(...discord.notes);
 		notes.push(...moveFinished(now));
+		if (discord.ok && config.discord.state === 'on') {
+			try {
+				await manageFills(now, discord, notes);
+			} catch (error) {
+				notes.push(`常青補位中斷，下次再試：${error.message}`);
+				notify([{ key: `fill-error:${error.message}`, text: `⚠️ 常青補位中斷，每小時會再試：${error.message}` }]);
+			}
+		}
 	}
 	notes.push(...ensureExample());
 	const added = addMissingNotes(listPosts(ROOT));

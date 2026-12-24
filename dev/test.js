@@ -80,6 +80,7 @@ async function runNode(node, env, extra) {
 					}
 					if (k === 'existsSync' && a[0].startsWith('/home/node/.fonts/')) return !extra.noFonts;
 					if (extra.failRename && k === 'renameSync' && a[1].endsWith('/圖卡-2.jpg')) throw new Error('模擬換檔中斷');
+					if (extra.interrupt) extra.interrupt(k, ...a);
 					return rfs[k](...a.map(map));
 				},
 		},
@@ -498,7 +499,308 @@ async function cardReview() {
 	return review('A');
 }
 
+function stock(name = 'A', theme = '歷史', photos = 0) {
+	put('_常青內容/' + name, { text: null, photos, files: { 'note.txt': cardNote(['甲。', '乙。']).replace('歷史', theme) } });
+}
+async function fillReview() {
+	stock();
+	await dexec(cardTime, GENV);
+	await submitted('2026-12-21T09:30:00', GENV);
+	return review('A');
+}
+const nextMonday = '2026-12-28T08:30:00';
+const noFill = { ...GENV, EVERGREEN_LEAD_DAYS: '0' };
 const tests = {
+	async '補位：試跑、Discord 未設或錯誤、Gemini 不完整、停用、提前天數範圍'() {
+		stock();
+		for (const env of [GENV, DENV, { ...DENV, ...GENV, DRY_RUN: 'true' }, { ...DENV, ...GENV, DISCORD_USER_ID: 'x' },
+			{ ...DENV, ...noFill }, { ...DENV, GEMINI_API_KEY: 'x' }]) {
+			await exec(cardTime, env);
+			assert.deepEqual(topicsIn(), ['A']);
+		}
+		for (const value of ['-1', '15', '1.5']) await assert.rejects(() => dexec(cardTime, { ...GENV, EVERGREEN_LEAD_DAYS: value }), /EVERGREEN_LEAD_DAYS/);
+	},
+	async '補位：缺字型提醒一次，仍可挑有照片的題材'() {
+		stock();
+		for (let i = 0; i < 2; i++) await dexec(cardTime, GENV, { noFonts: true });
+		await dsync(cardTime, GENV);
+		assert.equal(said(/缺少圖卡字型/), 1);
+		stock('B', '歷史', 1);
+		await dexec(cardTime, GENV, { noFonts: true });
+		assert.deepEqual(topicsIn(), ['A']);
+		assert(st('B').evergreen && !st('B').cards);
+	},
+	async '補位：今天含第 5 天、一週多天、指定、時間已到、舊紀錄、主題輪替和最久沒用'() {
+		for (const name of ['A', 'B', 'C', 'D', 'E']) stock(name, name === 'D' ? '生態' : '歷史');
+		put('[指定 2026-12-22] 活動');
+		fs.writeFileSync(base + '/.evergreen.json', JSON.stringify({ theme: '之前', used: ['u'], titles: ['t'], cursors: { A: 2 } }));
+		const env = { ...GENV, PUBLISH_DAYS: '1,2,3,4,6,7' };
+		await dexec(MON, env);
+		assert.deepEqual(egState().fill.dates, ['2026-12-23', '2026-12-24', '2026-12-26']);
+		assert.deepEqual(['A', 'D', 'B'].map((n) => st(n).evergreen.slot), egState().fill.dates);
+		assert.deepEqual(topicsIn(), ['C', 'E']);
+		assert.deepEqual(egState().used, ['u']);
+		assert.equal(egState().cursors.A, 2);
+		assert.equal(egState().theme, '之前');
+		await dexec('2026-12-27T09:30:00', { ...GENV, PUBLISH_DAYS: '7' });
+		assert.equal(st('D').evergreen.slot, '2026-12-27');
+		await dexec(nextMonday, { ...GENV, PUBLISH_DAYS: '1' });
+		assert.equal(st('C').evergreen.slot, '2026-12-28');
+	},
+	async '補位：跨月隔週，先排一般貼文，素材有問題的不占位'() {
+		stock();
+		put('B');
+		put('C', { photos: 0 });
+		const env = { ...GENV, PLAN_AHEAD_DAY: '28', PUBLISH_DAYS: '1,4', PUBLISH_FIRST_DATE: '2026-12-21', PUBLISH_EVERY_WEEKS: '2', EVERGREEN_LEAD_DAYS: '14' };
+		await dexec('2026-12-27T09:30:00', env);
+		assert.equal(st('B').schedule.week, '2026-12-24');
+		assert.equal(st('A').evergreen.slot, '2027-01-04');
+	},
+	async '補位：較晚的貼文等下一個空檔，❌ 讓出後遞補，取消時不能搶回'() {
+		const m = await fillReview();
+		stock('C');
+		put('B');
+		await dexec('2026-12-21T10:30:00', GENV);
+		assert.equal(st('B').schedule.week, '2026-12-28');
+		react(m, '❌');
+		put('Z');
+		await dexec('2026-12-21T11:30:00', GENV);
+		assert.equal(st('Z').schedule.week, '2026-12-21');
+		unreact(m, '❌');
+		await dsync(MON, GENV);
+		assert.equal(said(/空檔已被別篇使用/), 1);
+		assert.equal(st('A').schedule.week, '');
+		assert.deepEqual(topicsIn(), ['C']);
+	},
+	async '補位：取消 ❌ 恢復，⏭️ 不往後排，取消再按 ✅ 才恢復'() {
+		const m = await fillReview();
+		stock('B');
+		for (const emoji of ['❌', '⏭️']) {
+			react(m, emoji);
+			await dexec(cardTime, GENV);
+			assert.equal(st('A').schedule.week, '');
+			assert(!st('A').schedule.skip);
+			assert.deepEqual(topicsIn(), ['B']);
+			unreact(m, emoji);
+			await dsync(cardTime, GENV);
+			assert.equal(st('A').schedule.week, emoji === '❌' ? '2026-12-21' : '');
+		}
+		react(m, '✅');
+		await dsync(cardTime, GENV);
+		assert.equal(st('A').schedule.week, '2026-12-21');
+		assert.equal(said(/已讓出/), 2);
+	},
+	async '補位：AI、圖卡、送審、本人 ✅ 才發布，成功不歸還'() {
+		const m = await fillReview();
+		assert.equal(gm.calls.length, 1);
+		assert.equal(said(/已用.*常青補位/), 1);
+		assert(m.content.includes('常青補位') && m.content.includes('對照出處') && !m.content.includes('照片已取得公開同意'));
+		assert(JSON.stringify(m.embeds).includes('example.gov.tw/page'));
+		assert.equal(st('A').cards.drawn, 1);
+		react(m, '✅', OTHER);
+		await dexec(MON, GENV);
+		approve('A');
+		await exec(MON, GENV);
+		assert.equal(calls.length, 0);
+		react(m, '✅');
+		await dexec(MON, GENV);
+		assert(isDone('A'));
+		await dexec(nextMonday, GENV);
+		assert.deepEqual(topicsIn(), []);
+	},
+	async '補位：通過但電腦沒開，Discord 讀取失敗先不歸還，重用換編號和論壇'() {
+		const m = await fillReview();
+		const id = st('A').id;
+		react(m, '✅');
+		await dsync(cardTime, GENV);
+		dc.rule = () => [500, {}];
+		await dexec(nextMonday, GENV);
+		assert.equal(st('A').id, id);
+		assert.equal(st('A').schedule.week, '');
+		dc.rule = null;
+		await dexec(nextMonday, GENV);
+		assert.deepEqual(tagOf('A'), ['不發佈']);
+		assert.notEqual(st('A').id, id);
+		await submitted('2026-12-28T09:30:00', GENV);
+		assert.notEqual(review('A').channel_id, m.channel_id);
+		await dexec('2026-12-28T12:30:00', GENV);
+		assert.equal(calls.length, 0);
+		assert.equal(said(/已移回/), 1);
+	},
+	async '補位：部分發布、結果不明、停止重試的不歸還；確定沒發出的歸還'() {
+		await fillReview();
+		for (const [state, attempts] of [['publishing', 0], ['done', 1], ['failed', 5]]) {
+			setStatus('A', (s) => Object.assign(s, { fb: { state }, attempts }));
+			await dexec(nextMonday, noFill);
+			assert(st('A').evergreen);
+		}
+		setStatus('A', (x) => { Object.assign(x, { fb: { state: 'failed' }, attempts: 1 }); delete x.stopped; });
+		await dexec(nextMonday, noFill);
+		assert.deepEqual(topicsIn(), ['A']);
+	},
+	async '補位：沒寫常青主題的題材也能用，缺重點的不選'() {
+		stock('A');
+		stock('B');
+		edit('_常青內容/A', 'note.txt', '類型：知識\n主題：只有主題');
+		edit('_常青內容/B', 'note.txt', '類型：知識\n主題：自己放的\n重點：甲。\n重點：乙。');
+		await dexec(cardTime, GENV);
+		assert.equal(st('B').evergreen.theme, '常青內容');
+		assert.deepEqual(topicsIn(), ['A']);
+	},
+	async '補位：沒有補位紀錄的題材，裡面的檔案一個都不刪'() {
+		stock('A');
+		fs.writeFileSync(`${EG()}/A/圖卡-1.jpg`, jpg(1));
+		fs.writeFileSync(`${EG()}/A/draft-v1.txt`, '我的草稿');
+		const before = fs.readdirSync(`${EG()}/A`).sort();
+		await dexec(cardTime, noFill);
+		assert.deepEqual(fs.readdirSync(`${EG()}/A`).sort(), before);
+	},
+	async '補位：使用者的貼文在等 AI 寫文案，或檔案剛放好，不搶它的空檔'() {
+		stock('A');
+		put('我的', { text: null, files: { 'note.txt': '類型：知識\n主題：自己的\n重點：甲。' } });
+		await dexec(cardTime, GENV);
+		assert.deepEqual(topicsIn(), ['A']);
+		await dexec('2026-12-21T09:30:00', GENV);
+		assert.equal(st('我的').schedule.week, '2026-12-21');
+		assert.deepEqual(topicsIn(), ['A']);
+	},
+	async '補位：按 ⏭️ 後改圖卡不處理，取消再按 ✅ 能恢復並發布'() {
+		const m = await fillReview();
+		react(m, '⏭️');
+		await dsync('2026-12-21T09:37:00', GENV);
+		say('圖卡1標題：新的', m);
+		await dsync('2026-12-21T09:42:00', GENV);
+		assert.equal(said(/已讓出空檔，這次沒有處理/), 1);
+		assert.equal(st('A').cards.version, 1);
+		unreact(m, '⏭️');
+		react(m, '✅');
+		await dsync('2026-12-21T09:47:00', GENV);
+		await dexec(MON, GENV);
+		assert(isDone('A'));
+	},
+	async '補位：別篇的圖示讀不到，不影響過期的歸還'() {
+		const m = await fillReview();
+		put('B');
+		await submitted('2026-12-21T10:30:00', noFill);
+		const other = review('B').channel_id;
+		dc.rule = (key) => (key.includes(other) && key.includes('/messages/') ? [403, { message: 'Missing Access', code: 50001 }] : undefined);
+		await dexec(nextMonday, noFill);
+		assert(topicsIn().includes('A'), m.id);
+	},
+	async '圖卡：一般貼文以「圖卡」開頭的修改意見照舊交給 AI'() {
+		put('A');
+		await submitted(undefined, GENV);
+		say('圖卡上的日期改了，請同步文案', review('A'));
+		await dsync('2026-12-21T09:37:00', GENV);
+		assert.equal(gm.calls.length, 1);
+		assert.equal(st('A').review.version, 2);
+	},
+	async '補位：空庫存仍提醒，逾期未審核或放棄只歸還一次'() {
+		await submitted(cardTime, GENV);
+		assert(said(/素材不足/));
+		const m = await fillReview();
+		react(m, '❌');
+		await dexec(MON, GENV);
+		await submitted(nextMonday, noFill);
+		await submitted('2026-12-28T10:30:00', noFill);
+		assert.equal(said(/已移回/), 1);
+		assert.deepEqual(fs.readdirSync(EG() + '/A'), ['note.txt']);
+	},
+	async '補位：到期但該篇圖示讀取失敗，保留到下次，標籤更新失敗有說明'() {
+		const m = await fillReview();
+		dc.rule = (key) => key === `GET channels/${m.channel_id}/messages/${m.id}` && [500, {}];
+		await dexec(nextMonday, noFill);
+		assert(st('A').evergreen);
+		dc.rule = (key) => key.startsWith('PATCH channels/') && [403, {}];
+		const result = await dexec(nextMonday, noFill);
+		assert.deepEqual(topicsIn(), ['A']);
+		assert.match(JSON.stringify(result), /未能改成「不發佈」/);
+	},
+	async '補位：使用者指定貼文後來才加入，只能在原空檔內順延'() {
+		const m = await fillReview();
+		const name = '[指定 2026-12-21] 新增';
+		put(name);
+		await submitted('2026-12-21T10:30:00', GENV);
+		react(m, '✅');
+		react(review(name), '✅');
+		await dexec(MON, GENV);
+		assert(isDone(name));
+		assert.equal(st('A').schedule.date, '2026-12-22');
+		assert.equal(st('A').schedule.week, '2026-12-21');
+		await dexec(MON, { ...GENV, PUBLISH_DAYS: '1,2' });
+		assert.equal(st('A').schedule.date, '2026-12-21');
+		await dexec('2026-12-22T08:30:00', { ...noFill, PUBLISH_DAYS: '1,2' });
+		assert.deepEqual(topicsIn(), ['A']);
+		assert(!isDone('A'));
+	},
+	async '補位：到發布時間素材損壞，不會改排其他日期'() {
+		await fillReview();
+		edit('A', '圖卡-1.jpg', 'bad');
+		put('B');
+		await dexec(MON, GENV);
+		assert.equal(st('B').schedule.week, '2026-12-21');
+		assert.equal(st('A').schedule.week, '');
+		edit('A', '圖卡-1.jpg', jpg(1, 1080, 1080));
+		await dexec(MON, GENV);
+		assert.equal(st('A').schedule.week, '');
+	},
+	async '補位：跨月空檔有自己的貼文就不補，同一週第二個才補'() {
+		stock();
+		put('B');
+		const env = { ...GENV, PUBLISH_DAYS: '1,3', PLAN_AHEAD_DAY: '28', EVERGREEN_LEAD_DAYS: '14' };
+		await dexec('2026-12-27T09:30:00', { ...env, PUBLISH_FIRST_DATE: '2027-01-04' });
+		assert.equal(st('B').schedule.week, '2027-01-04');
+		assert.equal(st('A').evergreen.slot, '2027-01-06');
+	},
+	async '補位：改發文日歸還，同名加編號，只清理程式產物'() {
+		stock();
+		put('A', { photos: 0 });
+		await dexec(cardTime, GENV);
+		assert.equal(st('A (2)').evergreen.topic, 'A');
+		stock();
+		for (const name of ['published.txt', 'status.json.tmp', '圖卡-12.jpg', 'draft-v32.txt', '原稿.txt', '圖卡-手繪.jpg', '1.jpg']) edit('A (2)', name, 'keep');
+		await dexec(cardTime, { ...noFill, PUBLISH_DAYS: '2' });
+		assert.deepEqual(fs.readdirSync(EG() + '/A (2)').sort(), ['note.txt', '原稿.txt', '圖卡-手繪.jpg', '1.jpg'].sort());
+	},
+	async '補位：紀錄損壞不移動，使用中的題材也排除重複，庫存只算未移出的'() {
+		stock();
+		fs.writeFileSync(base + '/.evergreen.json', '{');
+		await dexec(cardTime, GENV);
+		assert.deepEqual(topicsIn(), ['A']);
+		fs.writeFileSync(base + '/.evergreen.json', '{}');
+		tv.rule = () => ({ results: ['page', 'other'].map((x) => ({ url: 'https://example.gov.tw/' + x, title: x, content: '內容' })) });
+		await dexec(cardTime, { ...TENV, EVERGREEN_LOW: '1' });
+		assert(research().length);
+		assert(research()[0].prompt.includes('北溝故事') && !research()[0].prompt.includes('example.gov.tw/page'));
+		assert.deepEqual(egState().fill.dates, ['2026-12-21']);
+	},
+	...Object.fromEntries(['status.json', '.evergreen.json', '移出', '移出後存檔', '歸還標記', '移回', '清理副本', '清理狀態'].map((step, index) => ['補位：中斷後接續 ' + step, async () => {
+		if (index >= 4) await fillReview();
+		else stock();
+		let saves = 0;
+		let failed = false;
+		const interrupt = (method, from, to) => {
+			if (failed || !['renameSync', 'unlinkSync'].includes(method)) return;
+			const target = to || from;
+			if (method === 'renameSync' && target.endsWith('/.evergreen.json')) saves++;
+			if (![target.endsWith('/A/status.json'), saves === 1, target.endsWith('/materials/A'), saves === 2,
+				target.endsWith('/A/status.json'), target.endsWith('/_常青內容/A'), target.includes('送審副本-v'), target.endsWith('/_常青內容/A/status.json')][index]) return;
+			failed = true;
+			throw new Error('模擬中斷');
+		};
+		const time = index >= 4 ? nextMonday : cardTime;
+		const env = index >= 4 ? noFill : GENV;
+		await dexec(time, env, { interrupt });
+		assert(failed);
+		if (fs.existsSync(base + '/A')) assert(st('A').evergreen);
+		await dexec(time, env);
+		if (index >= 4) assert.deepEqual(fs.readdirSync(EG() + '/A'), ['note.txt']);
+		else {
+			assert.equal(st('A').evergreen.slot, '2026-12-21');
+			assert.deepEqual(egState().fill.dates, ['2026-12-21']);
+			assert.deepEqual(topicsIn(), []);
+		}
+	}])),
 	async '圖卡：接線、固定操作和字型'() {
 		const next = (name, i = 0) => WF.connections[name].main[i][0].node;
 		assert.equal(next('檢查並發布'), '有圖卡要畫？');
@@ -669,7 +971,7 @@ const tests = {
 	async '圖卡：一般貼文收到圖卡指令要說明並暫停'() {
 		put('A');
 		await submitted(cardTime, GENV);
-		say('圖卡改一下', review('A'));
+		say('圖卡1標題：改一下', review('A'));
 		await dsync(MON, GENV);
 		assert(st('A').discord.hold);
 		assert(said(/沒有可修改的圖卡/));
