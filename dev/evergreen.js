@@ -63,7 +63,9 @@ const RESEARCH_RULES = [
 	'- 只能根據提供的搜尋結果，不可加入搜尋結果沒有的事實、數字、年代或人名。',
 	'- 挑和指定的題材類別有關、介紹給一般民眾會有興趣的主題，和霧峰、北溝一帶有關的優先。',
 	'- 不要用：土地或房產買賣、標售、招標、災害或事故報告、新聞事件、活動公告、徵才、論文的謝誌或目錄、內容太少看不出重點的網頁。',
-	'- 每個題材的重點寫 2～4 句完整的句子，使用繁體中文（台灣用語），用自己的話改寫，不要整段照抄。',
+	'- 每個題材的重點寫 2～4 句完整的句子，使用繁體中文（台灣用語），不要整段照抄，但專有名詞、數字和關鍵用詞照原文（例如原文寫「研究出版」，不要改成「編輯出版」）。',
+	'- 每個題材的重點只能用那個題材列出的搜尋結果（sources）的內容，不要混用其他筆搜尋結果的內容或用詞。',
+	'- 不要加入搜尋結果沒有寫的形容詞、背景知識、地點或因果關係，即使你知道是對的也不要加。原文有「可謂」「約」這類保留的語氣也要保留。',
 	'- 不寫一般民眾的姓名、電話等個資（歷史人物可以）。',
 	'- 每個題材註明用了哪幾筆搜尋結果（編號），重點裡的每一件事都要能在那幾筆找到。',
 	'- 不要和「已經有的題材」重複。沒有適合的題材就回覆空的 topics。',
@@ -196,6 +198,18 @@ function readTopicNotes() {
 			return { title: name, sources: [] };
 		}
 	});
+}
+
+// 比對網址用的代號：忽略大小寫的網域、#後面的部分、參數的順序，以及不影響內容的參數
+// （utm_ 開頭、fbclid，和政府網站選單用的 sms），同一篇文章只算一次。Code 節點沒有 URL，所以自己拆
+const IGNORED_PARAMS = /^(utm_.*|fbclid|gclid|sms)$/i;
+function urlKey(url) {
+	const [withoutHash] = String(url).split('#');
+	const [base, query = ''] = withoutHash.split('?');
+	const match = /^(https?):\/\/([^/]+)(.*)$/i.exec(base);
+	const head = match ? `${match[1].toLowerCase()}://${match[2].toLowerCase()}${match[3] || '/'}` : base;
+	const params = query.split('&').filter((pair) => pair && !IGNORED_PARAMS.test(pair.split('=')[0])).sort();
+	return params.length ? `${head}?${params.join('&')}` : head;
 }
 
 // ---------- 呼叫 Tavily ----------
@@ -365,7 +379,7 @@ async function findTopics(settings, state, now, notes) {
 	const started = Date.now();
 	const { themes, domains } = settings;
 	const topics = readTopicNotes();
-	const used = new Set([...state.used, ...topics.flatMap((topic) => topic.sources)]);
+	const used = new Set([...state.used, ...topics.flatMap((topic) => topic.sources)].map(urlKey));
 	const titles = [...new Set([...state.titles, ...topics.map((topic) => topic.title)])];
 	const added = [];
 	const failed = [];
@@ -385,7 +399,7 @@ async function findTopics(settings, state, now, notes) {
 			searches += 1;
 			try {
 				for (const item of await tavilySearch(theme.keywords[(cursor + i) % theme.keywords.length], domains)) {
-					if (!used.has(item.url) && !results.some((other) => other.url === item.url)) {
+					if (!used.has(urlKey(item.url)) && !results.some((other) => urlKey(other.url) === urlKey(item.url))) {
 						results.push(item);
 					}
 				}
@@ -412,7 +426,7 @@ async function findTopics(settings, state, now, notes) {
 				try {
 					const name = saveTopic(theme, topic, now);
 					titles.push(topic.title);
-					topic.sources.forEach((url) => used.add(url));
+					topic.sources.forEach((url) => used.add(urlKey(url)));
 					added.push({ theme: theme.name, title: topic.title, name });
 				} catch (error) {
 					failed.push(`${topic.title}：${error.message}`);

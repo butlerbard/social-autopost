@@ -3563,6 +3563,21 @@ const tests = {
 		await dexec('2026-12-22T13:30:00', TENV);
 		assert.equal(tv.calls.length, 2);
 	},
+	async '常青題材：同一篇文章的網址參數順序不同、多了 sms 或 #，只算一次；用過的下次也認得'() {
+		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：x\n');
+		tv.rule = () => ({
+			results: [
+				{ title: '文章', url: 'https://www.wra.gov.tw/epaper/Article_Detail.aspx?s=1171&n=30173', content: '內容一' },
+				{ title: '同一篇', url: 'https://WWW.wra.gov.tw/epaper/Article_Detail.aspx?n=30173&s=1171&sms=9942#top', content: '內容二' },
+				{ title: '另一篇', url: 'https://www.wra.gov.tw/epaper/Article_Detail.aspx?n=30173&s=1172', content: '內容三' },
+			],
+		});
+		gm.rule = (prompt) => prompt.startsWith('題材類別：') && { topics: [{ title: '題材', points: ['句子。', '句子。'], sources: [1] }] };
+		await dexec(MON, TENV);
+		assert(!research()[0].prompt.includes('內容二') && research()[0].prompt.includes('內容三'));
+		await dexec('2026-12-22T12:30:00', TENV);
+		assert(!research()[1].prompt.includes('內容一') && !research()[1].prompt.includes('內容二') && research()[1].prompt.includes('內容三'));
+	},
 	async '常青題材：搜尋到一半失敗時，關鍵字只往後移成功的行數，下次從同一個主題接著找'() {
 		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：a1\n關鍵字：a2\n關鍵字：a3\n主題：B\n關鍵字：b1\n');
 		tv.rule = (payload) => (payload.query === 'a2' ? [500, {}] : undefined);
