@@ -509,9 +509,9 @@ async function refillEvergreen(now) {
 		return [...notes, `圖卡題材：紀錄檔無法存檔，不找題材（${error.message}）`];
 	}
 	const { added, failed, searches, stop } = await findTopics(settings, state, now, notes);
-	// 正常找完隔一天再找；Tavily 暫時連不上一小時後再試，連續 3 次就改成隔天；時間不夠、一次都沒搜尋時一小時後再試
-	// Gemini 失敗（已經花了搜尋點數）、金鑰錯誤、額度用完、存檔失敗：隔天再試
-	const isRetry = stop && stop.isTemporary && !stop.isAi;
+	// 正常找完隔一天再找；Tavily 或 Gemini 暫時無法使用（太忙、斷線）一小時後再試，連續 3 次就改成隔天
+	// 時間不夠、一次都沒搜尋時一小時後再試；回覆看不懂、金鑰錯誤、額度用完、存檔失敗：隔天再試
+	const isRetry = stop && stop.isTemporary;
 	state.failures = isRetry ? state.failures + 1 : 0;
 	state.nextSearchAt = now + ((isRetry && state.failures < 3) || (!stop && !searches) ? 60 * MINUTE : DAY);
 	try {

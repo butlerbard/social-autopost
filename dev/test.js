@@ -4134,20 +4134,36 @@ const tests = {
 		await dsync('2026-12-22T14:32:00', TENV);
 		assert.equal(said(/找圖卡題材失敗：Tavily 這個月的免費額度用完了/), 1);
 	},
-	async '圖卡題材：Gemini 回覆無法解析時隔天再試，不每小時重花搜尋點數'() {
-		gm.rule = (prompt) => prompt.startsWith('題材類別：') && 'drop';
-		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：x\n');
+	async '圖卡題材：Gemini 太忙或斷線時一小時後再試，連續 3 次改成隔天，恢復後從同一個主題接著找'() {
+		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：x\n主題：B\n關鍵字：y\n');
+		const busy = (theme, reply) => (prompt) => prompt.startsWith('題材類別：' + theme) && reply;
+		// A 找到了，B 遇到太忙
+		gm.rule = busy('B', [503, { error: { message: 'high demand' } }]);
 		await dexec(MON, TENV);
-		// 已經花了搜尋點數，Gemini 暫時連不上也隔天再試；主題沒做完，下次從同一個主題、同一行關鍵字接著做
-		assert.equal(egState().nextSearchAt, T(MON) + 24 * 3600 * 1000);
-		assert.equal(egState().cursors.A, 0);
+		assert.equal(topicsIn().length, 1);
+		assert.equal(egState().theme, 'B');
+		assert.equal(egState().nextSearchAt, T(MON) + 3600 * 1000);
+		gm.rule = busy('B', 'drop');
 		await dexec('2026-12-21T13:30:00', TENV);
-		assert.equal(tv.calls.length, 1);
+		assert.equal(egState().failures, 2);
+		assert.equal(egState().nextSearchAt, T('2026-12-21T14:30:00'));
+		await dexec('2026-12-21T14:30:00', TENV);
+		assert.equal(egState().nextSearchAt, T('2026-12-21T14:30:00') + 24 * 3600 * 1000);
+		// 一共搜尋 A 一次、B 三次，已完成的主題不重複花點數
+		assert.deepEqual(tv.calls.map((c) => c.query), ['x', 'y', 'y', 'y']);
+		gm.rule = null;
+		await dexec('2026-12-22T14:30:00', TENV);
+		assert.equal(tv.calls[4].query, 'y');
+		assert.equal(egState().failures, 0);
+		assert(egState().titles.length >= 2);
+	},
+	async '圖卡題材：Gemini 回覆無法解析時隔天再試，不每小時重花搜尋點數'() {
+		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：x\n');
 		gm.rule = (prompt) => prompt.startsWith('題材類別：') && [200, { candidates: [{ content: { parts: [{ text: '不是 JSON' }] } }] }];
 		await dexec('2026-12-22T12:30:00', TENV);
 		assert.equal(egState().nextSearchAt, T('2026-12-22T12:30:00') + 24 * 3600 * 1000);
 		await dexec('2026-12-22T13:30:00', TENV);
-		assert.equal(tv.calls.length, 2);
+		assert.equal(tv.calls.length, 1);
 	},
 	async '圖卡題材：同一篇文章的網址參數順序不同、多了 sms 或 #，只算一次；用過的下次也認得'() {
 		writeSettings('限定網站：gov.tw\n主題：A\n關鍵字：x\n');
